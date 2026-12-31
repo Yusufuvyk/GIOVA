@@ -63,6 +63,7 @@ the same version.
 
 | Work | Licence | Home | Licence text |
 |---|---|---|---|
+| MARA (its training data and head model products, packed) | GPL-3.0-or-later | https://github.com/irenne/MARA | `eeg/pipeline/mara_data.py (header)` |
 | Inter 4.1 | SIL Open Font License 1.1 | https://rsms.me/inter/ | `eeg/ui/assets/fonts/Inter-OFL.txt` |
 | JetBrains Mono 2.304 | SIL Open Font License 1.1 | https://www.jetbrains.com/lp/mono/ | `eeg/ui/assets/fonts/JetBrainsMono-OFL.txt` |
 | Lucide icons 0.468.0 (a subset, as SVG paths) | ISC | https://lucide.dev | `eeg/ui/icons.py (header)` |

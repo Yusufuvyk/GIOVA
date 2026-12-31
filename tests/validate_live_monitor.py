@@ -11,7 +11,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
-from eeg.ui.app import MainWindow
+from eeg.ui.app import MainWindow, use_light_theme
 from eeg.core.sources import Recording, FileSource
 from eeg.ui.playback import Player
 
@@ -24,8 +24,9 @@ out.mkdir(exist_ok=True)
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 QtGui.QFontDatabase.addApplicationFont('C:/Windows/Fonts/segoeui.ttf')
 app.setFont(QtGui.QFont('Segoe UI', 9))
+use_light_theme(app)
 window = MainWindow()
-page = window.monitor
+page = window.open_mode('Monitor')     # in view: a page behind Home is not painted, and its times mean nothing
 window.show()
 app.processEvents()
 t = np.arange(125 * 12) / 125
@@ -106,6 +107,7 @@ def resident_bytes():
     return None
 
 
+assert page.isVisible()
 started = time.perf_counter()
 with patch('eeg.ui.monitor.time.perf_counter', new=lambda: clock[0]):
     for frame in range(args.seconds * 20):

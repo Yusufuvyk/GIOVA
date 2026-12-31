@@ -131,6 +131,33 @@ class RocTests(unittest.TestCase):
         self.assertEqual(len(roc), 1)
         notes = " ".join(label.text() for label in widget.findChildren(QtWidgets.QLabel))
         self.assertIn("ROC: every tested trial", notes)
+        dashed = [c.getData() for c in roc[0].getPlotItem().listDataItems()
+                  if c.opts["pen"].style() == QtCore.Qt.PenStyle.DashLine]
+        self.assertEqual([(list(x), list(y)) for x, y in dashed], [([0, 1], [0, 1])])    # the line the note speaks of
+
+    def test_a_report_made_in_the_dark_window_says_its_accuracy_in_dark_ink(self):
+        from eeg.ui import theme
+        from eeg.ui.workbench.previews import preview
+        from eeg.ui.workbench.report import prepare
+        with scratch() as directory:
+            graph, _, cv = imagery(save_fif(lateralised(trials=30), directory))
+            scores = Runner(graph).run()[cv]["scores"]
+        before, sheet, colours = theme._dark, app.styleSheet(), app.palette()
+        theme.set_theme("dark")
+        theme.use_theme(app)
+        try:
+            with theme.paper():
+                widget = prepare(preview(scores))
+                labels = [label for label in widget.findChildren(QtWidgets.QLabel) if label.isVisible()]
+                pale = [label.text() for label in labels
+                        if label.palette().color(label.foregroundRole()).lightness() > 150]
+                widget.close()
+        finally:
+            theme.set_theme("dark" if before else "light")
+            app.setStyleSheet(sheet)
+            app.setPalette(colours)
+        self.assertTrue(any("accuracy" in label.text() for label in labels))
+        self.assertEqual(pale, [])
 
 
 class CompareTests(unittest.TestCase):

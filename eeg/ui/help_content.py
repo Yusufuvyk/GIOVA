@@ -4,7 +4,10 @@ Numbers quoted here come from the code (filters, quality limits, impedance
 constants); tests/test_help.py checks the key ones so this text cannot drift
 from what the program actually does.
 """
+from curator.ui.help import HELP as CURATOR
+
 from .. import NAME, REPOSITORY, VERSION
+from .anitta.help import HELP as ANITTA
 
 ABOUT = """
 <h2>About {name}</h2>
@@ -34,7 +37,8 @@ record), <b>Workbench</b> (analyses built from blocks, over one recording or man
 pipelines (with their last accuracy) and reports used last, one click from reopening, and <b>Start a
 task</b> opens a mode set up for a usual job. Afterwards it opens in the mode used last (switch that off on
 Home). The icon rail down the left edge switches between them: <b>Home</b>, <b>Live monitor</b>,
-<b>Workbench</b> (and <b>Games</b>) at the top, or Ctrl+1 to Ctrl+4 (Ctrl+0 for Home). Below a line the rail
+<b>Workbench</b>, <b>Curator library</b>, <b>Anitta</b> (and <b>Games</b>) at the top, or Ctrl+1 to Ctrl+6
+(Ctrl+0 for Home). Below a line the rail
 opens the side panels: <b>Projects</b> in every mode, <b>Blocks</b> and <b>Library</b> on the Workbench; a
 second click on the open one folds it away. <b>Help</b> and <b>Settings</b> sit at its foot. Every icon says
 its name when the mouse rests on it. A mode is loaded the first time it is opened, so the ones you do
@@ -628,7 +632,8 @@ TROUBLESHOOTING = """
 <tr><th>Symptom</th><th>Cause and fix</th></tr>
 <tr><td><b>Could not start</b> / connection failed</td>
 <td>Wrong or busy COM port. Close the OpenBCI GUI and other programs using the dongle,
-press <b>Refresh ports</b>, check the board switch is on <b>PC</b>, replug the dongle.</td></tr>
+press <b>Refresh ports</b>, check the board switch is on <b>PC</b>, replug the dongle. A Unicorn has no port: switch
+it on, pair it in Windows' Bluetooth settings, close g.tec's own programs.</td></tr>
 <tr><td><code>BrainFlowError … unable to add streamer</code></td>
 <td>BrainFlow cannot write to a path with non-English letters. This version works around
 it for game recordings; if it still appears, move the program/game to a folder with
@@ -760,9 +765,11 @@ The same is in the right-click menu, for all the selected blocks</td></tr>
 <tr><td>Undo</td><td>Ctrl+Z, step by step: blocks, wires, settings, names and places, up to 100 steps for each tab.
 Ctrl+Y (or Ctrl+Shift+Z) goes forward again</td></tr>
 <tr><td>Move around</td><td>The sheet has no edge. Drag on empty sheet, scroll with two fingers or the wheel, or
-hold Space (or the middle button) and drag; a block or a wire dragged to the sheet's edge moves it along. Shift + drag
-selects several. In Settings → Interface a plain drag can select instead (Space or the middle button then moves the
+hold Space (or the middle button) and drag; a block or a wire dragged to the sheet's edge moves it along. A drag with
+the right button, or Shift + drag, selects several. In Settings → Interface a plain drag can select instead (Space or the middle button then moves the
 sheet)</td></tr>
+<tr><td>Tidy up</td><td><b>T</b>, or the last button of the zoom bar: the blocks in order, in lines that fit the
+window. Ctrl+Z puts them back</td></tr>
 <tr><td>Zoom</td><td>Pinch, Ctrl + wheel or + / − zoom toward the mouse, from 5 % to 400 %. The zoom bar in the
 sheet's lower left corner shows the level; its menu offers 50–200 %, the whole pipeline and the selected blocks.
 Keys: <b>0</b> 100 %, <b>1</b> (or F) the whole pipeline, <b>2</b> the selected blocks. A tab opens where it was
@@ -868,19 +875,54 @@ WORKBENCH_SHARE = """
 recordings with the same folds: each recording's accuracy
 under each pipeline, the means, and a Wilcoxon test between pipelines. Double-click a recording for its full
 result. <b>Across recordings</b> tests each recording with a model trained on all the others (a new person only when each file is a different person);
-reduce raw trials first, it holds them all at once</td></tr>
+reduce raw trials first, it holds them all at once. <b>Across people</b> trains on the other people's recordings only;
+<b>First recordings, tested on later ones</b> trains on each person's first two (or as many as you set) and tests on each
+later one. Both say under the choice whose each recording is, read from <b>sub-…</b> in its name, and their test between
+pipelines counts people, not files</td></tr>
+<tr><td><b>Compare: cleaning methods</b></td><td><b>+</b> beside Pipelines, <b>Cleaning methods, one classifier</b>,
+your mains frequency, <b>All of them, and none</b>: PREP, FASTER, HAPPE and BEAPP, each followed by the same 8-30 Hz
+band, CSP and LDA, beside the recording as it is. Events and trial window come from the pipeline selected in the list.
+A higher accuracy is not always cleaner EEG: eye and muscle signals can tell conditions apart too. A much lower one can
+mean that the rhythm went with the artifacts: on Cho2017 subject 1 it falls from 81.5% to chance after HAPPE, whose
+wavelet step changes 86% of the signal and whose MARA step then takes out 35 of 58 components</td></tr>
 <tr><td><b>Report</b></td><td>After a run: the pipeline, the methods paragraph, <b>Data handling</b> (how
 each file was read, the trials used, every trial left out with its reason), every block's result with its
-figure, the scores, software versions, references. PDF, Word, web page or PNG figures, always on white</td></tr>
+figure, the scores, software versions, references. PDF, Word, web page, Markdown or PNG figures, always on white.
+The arrow beside it saves the same report to Obsidian (below). Compare's Report button has both too</td></tr>
 <tr><td><b>Library, Literature</b></td><td>Published methods (Barachant 2012 MDRM, Lotte &amp; Guan 2011 TRCSP,
 Ang 2012 FBCSP) set up for Cho2017, each with its paper, DOI and how it differs from the paper. Its accuracy
 here is not the paper's</td></tr>
-<tr><td><b>Library, Cleaning</b></td><td>PREP and FASTER: they clean a recording by published rules and end in clean data,
-not in a score. Add your own blocks after them. What each rule found, and why, is in the block's result and in the
+<tr><td><b>Library, Cleaning</b></td><td>PREP, FASTER, HAPPE and BEAPP: they clean a recording by published rules and end in
+clean data, not in a score. HAPPE here is version 1.0, the one of the 2018 paper: wavelet ICA, then MARA. HAPPE 4 is
+another method, which by default thresholds wavelets on the channels without ICA or MARA, so say which one you used.
+Compare can put the four side by side with one classifier behind each. Add your own blocks after them.
+What each rule found, and why, is in the block's result and in the
 report's Data handling</td></tr>
 <tr><td><b>Python</b></td><td>The pipeline as Python that runs without GIOVA and gives the same numbers.
 A zip: <code>run.py</code> (one line per block), <code>eeg_studio_code.py</code>, <code>requirements.txt</code>,
 a README. Unzip, <code>pip install -r requirements.txt</code>, <code>python run.py</code></td></tr>
+</table>
+<h3>Report to Obsidian</h3>
+<p>Obsidian is a free program for notes: a <b>vault</b> is a folder of Markdown files on your computer. GIOVA saves a
+report there as one more note, without the internet and without an account.</p>
+<table>
+<tr><th>Step</th><th>How</th></tr>
+<tr><td><b>1 Connect, once</b></td><td>The arrow beside <b>Report</b>, <b>Connect Obsidian…</b> (or <b>Settings</b>,
+<b>Obsidian</b>). The vaults Obsidian knows are in the list; <b>Browse…</b> takes another one. <b>Not connected</b> in
+the list disconnects it</td></tr>
+<tr><td><b>2 Save</b></td><td>After a run: the arrow beside <b>Report</b>, <b>Save to Obsidian</b>. In Compare, the same
+arrow in its third step. The note opens in Obsidian, unless you switch that off in Settings</td></tr>
+<tr><td><b>What you get</b></td><td>A new note named after the pipeline, the date and the time, in the vault's folder
+<b>GIOVA</b> (another one: Settings, Obsidian, Folder in it), its figures in <b>images</b> beside it. It holds what the
+PDF holds. At its top are properties you can search and sort by: date, pipeline, recordings, accuracy, tags
+<b>giova</b> and <b>eeg</b></td></tr>
+<tr><td><b>What it leaves alone</b></td><td>Your other notes: none is read, changed or replaced, and saving twice makes
+two notes. Moving a note to another folder? Move its pictures too, or move it inside Obsidian, which keeps them
+linked</td></tr>
+<tr><td><b>Synced vaults</b></td><td>If the vault lies in OneDrive or is synced or shared, the report goes where the
+vault goes, with the names of your recordings in it</td></tr>
+<tr><td><b>Without connecting</b></td><td><b>Report</b>, then <b>Markdown (*.md)</b> as the file type: the same note
+without properties, for any program that reads Markdown</td></tr>
 </table>
 <h3>Other ways in</h3>
 <table>
@@ -970,6 +1012,8 @@ TOPICS = [
     ("Workbench: compare, report, Python", WORKBENCH_SHARE),
     ("Workbench: how it computes", WORKBENCH_MATH),
     ("Analysis & features", ANALYSIS_MATH),
+    ("Curator", CURATOR),
+    ("Anitta", ANITTA),
     ("Recording files", RECORDING_FILES),
     ("Troubleshooting", TROUBLESHOOTING),
     ("About GIOVA", ABOUT),
@@ -981,9 +1025,11 @@ SECTIONS = [
     ("Monitor", ["Channel profiles", "Quality table explained", "Impedance check", "Monitor: how it computes"]),
     ("Workbench guide", ["Workbench", "Workbench: results and tabs", "Workbench: classification",
                          "Workbench: compare, report, Python", "Workbench: how it computes"]),
+    ("Curator", ["Curator"]),
+    ("Anitta", ["Anitta"]),
     ("Reference", ["Parameters explained", "Analysis & features", "Recording files", "Troubleshooting"]),
 ]
 
 #: The topic opened from each main tab.
 TAB_TOPICS = {"Home": "Quick start", "Monitor": "Quick start", "Workbench": "Workbench", "Analysis": "Analysis & features",  # older mode name
-              "Games": "Quick start"}
+              "Games": "Quick start", "Curator": "Curator", "Anitta": "Anitta"}

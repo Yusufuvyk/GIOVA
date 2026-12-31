@@ -12,7 +12,10 @@ No Qt, no I/O - safe to import anywhere.
 """
 from dataclasses import dataclass
 
-from brainflow.board_shim import BoardIds, BoardShim
+try:
+    from brainflow.board_shim import BoardIds, BoardShim
+except ImportError:          # a file can be analysed without the headset library
+    from .noheadset import BoardIds, BoardShim
 
 
 @dataclass(frozen=True)

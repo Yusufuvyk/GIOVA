@@ -21,16 +21,18 @@ from ..core.analysis_profiles import parse_sequence
 from ..core.epochs import (CONDITION, EpochSettings, EventTable, PER_HZ, POOLED, SCALP_STFT, STFT, WINDOW,
                            compute_epochs, compute_trials, events_for, load_label_map, tf_method)
 from ..core.config import BANDS
+from ..core.independent import extended_infomax
 from ..core.feature_profiles import FeatureProfile, extract, mean_values
 from ..core.sources import downsample
 from ..core.spectral import band_integral, sample_index, welch_psd
 from ..core.trials import Settings, Trial, periodic_trials, reference_signal, trial_status
 from ..core.wavelets import CWT_WAVELET
 from ..formats import channels as channel_names, matfile, presets
-from .data import AMPLITUDE, Contrast, Epochs, Features, IcaResult, Spectrum, derive
+from .data import AMPLITUDE, Contrast, Epochs, Features, IcaResult, PhaseLocking, Spectrum, derive
 from . import clean
 from . import filters as fl
 from . import learn
+from . import mara
 
 #: Ang et al. (2012): nine 4 Hz bands from 4 to 40 Hz.
 FBCSP_BANDS = tuple((float(low), float(low + 4)) for low in range(4, 40, 4))
@@ -75,11 +77,13 @@ def summary(value):
 # ----------------------------------------------------------------------
 
 
-def read_recording(path, condition="", rename=(), shift_ms=0.0, progress=None):
+def read_recording(path, condition="", rename=(), shift_ms=0.0, event_table=(), progress=None):
     """Any file GIOVA opens, with its events: the Recording block. `rename` and `shift_ms`: see
-    `adjust_events`."""
+    `adjust_events`. `event_table`: "seconds | label" each, used in place of the events in the file."""
     if not path:
         raise ValueError("Choose a recording file")
+    if event_table:
+        return with_written_events(read_recording(path, condition, progress=progress), event_table, rename, shift_ms)
     path = Path(path)
     _say(progress, "Reading {}".format(path.name))
     suffix = path.suffix.lower()
@@ -88,6 +92,32 @@ def read_recording(path, condition="", rename=(), shift_ms=0.0, progress=None):
     if suffix in MNE_SUFFIXES:
         return read_mne_recording(path, rename, shift_ms)
     return read_brainflow_recording(path, rename, shift_ms)
+
+
+def with_written_events(recording, event_table, rename=(), shift_ms=0.0):
+    """The recording with the events of `event_table` in place of its own, then renamed and moved as asked."""
+    raw = derive(recording)
+    raw.events = written_events(event_table, raw.duration)
+    raw.reading.append("Events: {} ({}), written down in the Recording block in place of the file's.".format(
+        len(raw.events), raw.events.describe()))
+    return adjust_events(raw, rename, shift_ms)
+
+
+def written_events(rows, duration):
+    """The EventTable of "seconds | label" entries; ValueError for one that is unreadable or outside the recording."""
+    onsets, labels = [], []
+    for row in rows:
+        at, bar, label = str(row).partition("|")
+        try:
+            onset = float(at)
+        except ValueError:
+            onset = -1.0
+        if not bar or not label.strip() or not 0 <= onset < duration:
+            raise ValueError("Write each event as seconds | label inside the recording ({:g} s), e.g. 1.478 | rose "
+                             "('{}' is not)".format(duration, row))
+        onsets.append(onset)
+        labels.append(label.strip())
+    return EventTable(onsets, None, labels)
 
 
 def _label_key(label):
@@ -257,6 +287,7 @@ def pick_channels(raw, channels=()):
             ", ".join(missing), ", ".join(raw.channel_names[:12]) + (", …" if raw.n_channels > 12 else "")))
     index = [raw.channel_names.index(n) for n in wanted]
     out = derive(raw, raw.data[index], names=wanted)
+    out.before_drop = []                        # these are the channels wanted: none is to come back
     if raw.channel_log:
         # the amplifier's on/off states are by position: they follow their channels
         out.channel_log = [(when, [on[i] if i < len(on) else True for i in index]) for when, on in raw.channel_log]
@@ -280,11 +311,32 @@ def pick_trial_channels(epochs, channels=()):
                          "channels that were on".format(", ".join(wanted)))
     wanted = measured
     index = [epochs.names.index(n) for n in wanted]
-    return epochs.with_data(epochs.data[:, index], names=wanted)
+    return epochs.with_data(epochs.data[:, index], names=wanted, before_drop=[])
+
+
+def rebuild_channels(epochs):
+    """The channels Bad channels took out put back in their places, interpolated from the others trial by trial
+    (`clean.spline_weights`), as after a cleaning they were kept out of."""
+    dropped = [n for n in epochs.before_drop if n not in epochs.names]
+    if not dropped:
+        return epochs
+    names = [n for n in epochs.before_drop if n in epochs.names or n in dropped]
+    good = [k for k, n in enumerate(names) if n not in dropped and n not in epochs.unmeasured]
+    if len(good) < 3:
+        raise ValueError("Interpolating needs at least three good channels around the bad ones")
+    # in the order they were recorded; the weights are of the good channels alone
+    known = [names[k] for k in good]
+    weights = clean.spline_weights(known + dropped, range(len(known), len(known) + len(dropped)))[:, :len(known)]
+    data = np.empty((len(epochs.labels), len(names), epochs.data.shape[-1]))
+    kept = [k for k, n in enumerate(names) if n not in dropped]
+    data[:, kept] = epochs.data[:, [epochs.names.index(names[k]) for k in kept]]
+    data[:, [names.index(n) for n in dropped]] = weights @ data[:, good]
+    return epochs.with_data(data, names=names, before_drop=[], rebuilt=list(epochs.rebuilt) + dropped)
 
 
 #: Who says which channels are bad, or which components: the user, or a published rule (`clean`).
 BY_HAND, PREP, FASTER, EOG = "by hand", "PREP criteria", "FASTER criteria", "EOG correlation"
+HAPPE, MARA = "HAPPE criteria", "MARA"
 
 
 def _why(reasons):
@@ -304,7 +356,16 @@ def _notes(find, reasons, skipped, n_channels, done):
 def remove_mains(raw, mains=50.0, width=0.0, window=10.0):
     """Mains and its harmonics below Nyquist fitted as sinusoids and subtracted (`clean.remove_lines`): no band
     is cut out, what is beside them stays."""
-    return derive(raw, clean.subtract_mains(raw.data, raw.fs, mains, width, window))
+    return _mains_checked(derive(raw, clean.subtract_mains(raw.data, raw.fs, mains, width, window)), raw, mains)
+
+
+def _mains_checked(out, raw, mains):
+    """`out`, with a note when mains is set to 50 Hz and `raw` has it at 60, or the other way round."""
+    other = clean.mains_elsewhere(raw.data, raw.fs, mains)
+    if other:
+        out.cleaning.append("Check mains: this recording has it at {:g} Hz, and {:g} Hz is set here, so it is still "
+                            "in the signal. Set {:g} Hz.".format(other, mains, other))
+    return out
 
 
 def repair_channels(raw, channels=(), find=BY_HAND, action="interpolate"):
@@ -312,10 +373,12 @@ def repair_channels(raw, channels=(), find=BY_HAND, action="interpolate"):
     rule found and why is kept in the recording's `cleaning` notes."""
     if find == BY_HAND:
         return _repaired(raw, channels, action)
-    if find not in (PREP, FASTER):
-        raise ValueError("Bad channels are found {}".format(", ".join((BY_HAND, PREP, FASTER))))
+    if find not in (PREP, FASTER, HAPPE):
+        raise ValueError("Bad channels are found {}".format(", ".join((BY_HAND, PREP, FASTER, HAPPE))))
     if find == PREP:
         reasons, skipped = clean.prep_bad_channels(raw.data, raw.fs, raw.channel_names)
+    elif find == HAPPE:
+        reasons, skipped = clean.spectrum_bad_channels(raw.data, raw.fs, raw.channel_names)
     else:
         reasons, skipped = clean.faster_bad_channels(raw.data, raw.fs, raw.channel_names, reference=raw.reference)
     named = [n for n in names_of(channels) if n not in reasons]
@@ -339,7 +402,9 @@ def _repaired(raw, channels, action):
         kept = [n for n in names if n not in bad]
         if not kept:
             raise ValueError("Dropping {} leaves no channel".format(", ".join(bad)))
-        return pick_channels(raw, kept)
+        out = pick_channels(raw, kept)
+        out.before_drop = list(raw.before_drop) or names
+        return out
     if action != "interpolate":
         raise ValueError("Bad channels are interpolated or dropped")
     if len(names) - len(bad) < 3:
@@ -444,7 +509,9 @@ def filter_recording(raw, low=1.0, high=40.0, notch=50.0, design="butterworth", 
                     notches=list(notches))
     chain = fl.steps(raw.fs, settings)
     data = np.vstack([fl.apply(row, raw.fs, chain, phase) for row in raw.data])
-    return derive(raw, data)
+    # a low-pass under 50 Hz takes mains out wherever it is
+    return _mains_checked(derive(raw, data), raw, notch if not len(notches) and (
+        kind != fl.PASS or not 0 < high <= 45) else 0.0)
 
 
 def downsample_recording(raw, target=250.0):
@@ -452,35 +519,194 @@ def downsample_recording(raw, target=250.0):
     return downsample(raw, target)
 
 
-def run_ica(raw, eog_channels=("Fp1", "Fp2"), exclude=(), find=EOG, components=0.99, method="fastica",
-            threshold=3.0, lowpass=40.0, fit_highpass=1.0, seed=42, progress=None):
-    """(cleaned recording, IcaResult): MNE-Python's ICA, components that follow the EOG channels removed; with
-    `find` FASTER those unlike the others in any of FASTER's five measures (`clean.faster_components`)."""
+#: µV a blink has at least at the eye electrodes, and fewer than these are not corrected
+BLINK_UV, FEWEST_BLINKS = 50.0, 5
+
+
+def blink_samples(data, fs, names, eyes):
+    """(samples, electrode): peaks at the eye electrode that shows most of them, with the size and width of a blink."""
+    from scipy.signal import butter, find_peaks, peak_widths, sosfiltfilt
+    best = np.zeros(0, int), ""
+    band = butter(2, [1.0, min(10.0, 0.45 * fs)], "bandpass", fs=fs, output="sos")
+    for name in eyes:
+        signal = sosfiltfilt(band, np.nan_to_num(np.asarray(data[list(names).index(name)], dtype=float)))
+        noise = 1.4826 * float(np.median(np.abs(signal)))
+        for sign in (1, -1):                                        # an eye channel can be wired either way round
+            peaks, _ = find_peaks(sign * signal, height=max(BLINK_UV, 4 * noise), distance=max(1, int(0.3 * fs)))
+            if len(peaks):
+                width = peak_widths(sign * signal, peaks, rel_height=0.5)[0] / fs
+                peaks = peaks[(width > 0.04) & (width < 0.5)]
+            if len(peaks) > len(best[0]):
+                best = peaks, name
+    return best
+
+
+def without_response(data, fs, events, seconds):
+    """`data` without the mean of the `seconds` after each kind of event. Kinds with fewer than 5 events stay: their
+    mean is mostly the trials themselves."""
+    out = np.array(data, dtype=float)
+    if events is None or seconds <= 0:
+        return out
+    onsets, labels = np.asarray(events.onsets, dtype=float), np.asarray([str(v) for v in events.labels])
+    length, gaps = int(round(seconds * fs)), np.diff(np.sort(onsets))
+    if gaps.size:
+        length = min(length, int(np.percentile(gaps, 5) * fs))      # not into the next event
+    if length < 2:
+        return out
+    for kind in dict.fromkeys(labels):
+        starts = [int(round(t * fs)) for t in onsets[labels == kind]]
+        starts = [s for s in starts if s >= 0 and s + length <= out.shape[1]]
+        if len(starts) >= 5:
+            mean = np.mean([data[:, s:s + length] for s in starts], axis=0)
+            for s in starts:
+                out[:, s:s + length] -= mean
+    return out
+
+
+def correct_eyes(raw, eog_channels=("Fp1", "Fp2"), response=2.0, lowpass=15.0):
+    """Blinks taken out by regression (Gratton et al., 1983): how much of the eye signal reaches each channel is
+    measured in the samples around the blinks, and that share of it is subtracted.
+
+    The mean response in the `response` seconds after each kind of event is taken out before measuring. Blinks that
+    keep coming with a P3 would otherwise count the P3 as theirs."""
+    from scipy.signal import butter, sosfiltfilt
+    names = list(raw.channel_names)
+    eyes = [n for n in names_of(eog_channels) if n in names]
+    out = derive(raw, np.array(raw.data, dtype=float))
+    if not eyes:
+        raise ValueError("None of the eye channels is in this recording ({}). It has {}".format(
+            ", ".join(names_of(eog_channels)) or "none named", ", ".join(names[:12])))
+    peaks, seen = blink_samples(raw.data, raw.fs, names, eyes)
+    if len(peaks) < FEWEST_BLINKS:
+        out.cleaning.append("Eye correction: {} blinks found, nothing changed.".format(len(peaks)))
+        return out
+    top = min(float(lowpass), 0.45 * raw.fs)
+    gaps = ~np.isfinite(raw.data)
+    data = np.where(gaps, 0.0, raw.data)
+    data = data - data.mean(axis=1, keepdims=True)
+    fit = sosfiltfilt(butter(2, [1.0, top], "bandpass", fs=raw.fs, output="sos"), data, axis=1)
+    fit = without_response(fit, raw.fs, raw.events, float(response))
+    around = np.zeros(raw.n_samples, dtype=bool)
+    reach = int(0.2 * raw.fs)
+    for peak in peaks:
+        around[max(0, peak - reach):peak + reach] = True
+    around &= ~gaps.any(axis=0)
+    # one eye signal: the electrodes that carry it, each as strongly as it does
+    rows = [names.index(n) for n in eyes]
+    lead = fit[names.index(seen), around]
+    weights = fit[np.ix_(rows, around)] @ lead / max(float(lead @ lead), 1e-12)
+    eye = weights @ fit[rows]
+    # what the channels share without blinks is EEG, and no part of what a blink spreads
+    calm = ~around & ~gaps.any(axis=0)
+    together = fit[:, around] @ eye[around] / around.sum()
+    size = float(eye[around] @ eye[around]) / around.sum()
+    if calm.sum() > 2 * raw.fs:
+        together -= fit[:, calm] @ eye[calm] / calm.sum()
+        size -= float(eye[calm] @ eye[calm]) / calm.sum()
+    share = together / max(size, 1e-12)
+    slow = sosfiltfilt(butter(4, top, "lowpass", fs=raw.fs, output="sos"), weights @ data[rows])
+    out.data -= np.outer(share, slow)
+    out.cleaning.append("Eye correction: {} blinks at {} subtracted; shares {}.".format(
+        len(peaks), seen, ", ".join("{} {:+.2f}".format(n, v) for n, v in zip(names, share))))
+    return out
+
+
+#: ICA algorithms: the first two are MNE-Python's, the last is `core.independent`'s.
+EXTENDED = "extended infomax"
+ICA_METHODS = ("fastica", "infomax", EXTENDED)
+
+
+def _independent(raw, components, method, fit_highpass, seed, progress, at_least=0):
+    """(MNE-Python's ICA fitted to `raw`, the data it was fitted to, samples without gaps, channel info).
+    components 0: as many as the channels are independent of each other (an average reference or a rebuilt channel
+    takes one away). A share that would leave fewer than `at_least` components takes that many as well: one large
+    artifact can hold 99% of the variance by itself."""
     import mne
     names = list(raw.channel_names)
     finite = np.isfinite(raw.data).all(axis=0)
     if finite.sum() < 10 * raw.fs:
         raise ValueError("ICA needs at least 10 s of samples without gaps")
-    try:
-        manual = sorted({int(v) for v in names_of(exclude)})
-    except ValueError:
-        raise ValueError("'Also remove' takes component numbers, e.g. 0, 3") from None
-    components = int(components) if components >= 1 else float(components)
-    if not 0 < components <= len(names):
+    if method not in ICA_METHODS:
+        raise ValueError("ICA methods are {}".format(", ".join(ICA_METHODS)))
+    components = int(components) if components >= 1 or components == 0 else float(components)
+    if not 0 <= components <= len(names):
         raise ValueError("Components must be a share below 1 or a count up to the channels ({})".format(len(names)))
     info = mne.create_info(names, raw.fs, "eeg")
     fit = mne.io.RawArray(raw.data[:, finite] * 1e-6, info, verbose="error")
     if fit_highpass:
         _say(progress, "High-pass copy for ICA")
         fit.filter(fit_highpass, None, verbose="error")
+    if components < 1:
+        strength = np.linalg.eigvalsh(np.cov(fit.get_data()))[::-1]
+        # MNE-Python's count of the components a share stands for
+        if components == 0 or np.sum(np.cumsum(strength) / strength.sum() <= components) + 1 < at_least:
+            components = max(int(np.sum(strength > 1e-10 * strength[0])), 1)
     _say(progress, "Fitting ICA ({})".format(method))
-    ica = mne.preprocessing.ICA(n_components=components, method=method, random_state=int(seed), max_iter="auto",
+    if method != EXTENDED:
+        ica = mne.preprocessing.ICA(n_components=components, method=method, random_state=int(seed), max_iter="auto",
+                                    verbose="error")
+        ica.fit(fit, verbose="error")
+        return ica, fit, finite, info
+    # MNE-Python whitens, one step of its own infomax fills the rest of its result, and the unmixing is put in
+    ica = mne.preprocessing.ICA(n_components=components, method="infomax", random_state=int(seed), max_iter=1,
                                 verbose="error")
     ica.fit(fit, verbose="error")
+    scale = np.sqrt(ica.pca_explained_variance_[:ica.n_components_])
+    ica.unmixing_matrix_ = np.diag(1 / scale)
+    ica.unmixing_matrix_ = extended_infomax(ica.get_sources(fit).get_data(), seed=int(seed)) / scale
+    ica.mixing_matrix_ = np.linalg.pinv(ica.unmixing_matrix_)
+    return ica, fit, finite, info
+
+
+def wavelet_ica(raw, times=1.0, wavelet="coif5", level=5, method=EXTENDED, fit_highpass=0.0, seed=42,
+                progress=None):
+    """Wavelet-enhanced ICA: in every independent component what stands far above its noise (`wavelets.large_part`)
+    is taken for artifact and subtracted from the channels; no component is lost."""
+    from ..core.wavelets import large_part
+    if times <= 0 or level < 1:
+        raise ValueError("The threshold must be above 0 and the levels 1 or more")
+    ica, fit, finite, _info = _independent(raw, 0, method, fit_highpass, seed, progress)
+    if fit_highpass:
+        # components of the recording as it is, not of the copy they were found in
+        fit._data[:] = raw.data[:, finite] * 1e-6
+    _say(progress, "Wavelets of {} components".format(ica.n_components_))
+    artifact = np.vstack([large_part(s, wavelet, level, times) for s in ica.get_sources(fit).get_data()])
+    data = raw.data.copy()
+    data[:, finite] -= (ica.get_components() * ica.pre_whitener_) @ artifact * 1e6
+    out = derive(raw, data)
+    before = np.var(raw.data[:, finite], axis=1).sum()
+    out.cleaning.append("Wavelet ICA: {:.0f}% of the variance left after what stood out of {} components was "
+                        "subtracted.".format(100 * np.var(data[:, finite], axis=1).sum() / before if before else 100,
+                                             ica.n_components_))
+    return out
+
+
+def run_ica(raw, eog_channels=("Fp1", "Fp2"), exclude=(), find=EOG, components=0.99, method="fastica",
+            threshold=3.0, lowpass=40.0, fit_highpass=1.0, seed=42, probability=0.5, progress=None):
+    """(cleaned recording, IcaResult): MNE-Python's ICA, components that follow the EOG channels removed; with
+    `find` FASTER those unlike the others in any of FASTER's five measures (`clean.faster_components`); with MARA
+    those more likely than `probability` to be an artifact (`mara.artifact_probability`)."""
+    import mne
+    names = list(raw.channel_names)
+    try:
+        manual = sorted({int(v) for v in names_of(exclude)})
+    except ValueError:
+        raise ValueError("'Also remove' takes component numbers, e.g. 0, 3") from None
+    ica, fit, finite, info = _independent(raw, components, method, fit_highpass, seed, progress,
+                                          at_least=clean.fewest(clean.FASTER_Z) if find == FASTER else 0)
     eog = [n for n in names_of(eog_channels) if n in names]
     found, scores = [], np.zeros(0)
-    reasons = {}
-    if find == FASTER:
+    reasons, artifact, known = {}, np.zeros(0), names
+    if find == MARA:
+        eog = []
+        _say(progress, "MARA")
+        artifact, known = mara.artifact_probability(ica.get_components(), ica.get_sources(fit).get_data(), raw.fs,
+                                                    names)
+        found = [int(c) for c in np.flatnonzero(artifact > probability)]
+        if len(found) == ica.n_components_:
+            found.remove(int(np.argmin(artifact)))          # something of the recording has to stay
+        reasons = {c: ["{:.0%} likely an artifact".format(artifact[c])] for c in found}
+    elif find == FASTER:
         sources = ica.get_sources(fit).get_data()
         watched = fit.get_data(picks=eog) if eog else None
         reasons = clean.faster_components(sources, ica.get_components(), raw.fs, lowpass, watched)
@@ -489,7 +715,7 @@ def run_ica(raw, eog_channels=("Fp1", "Fp2"), exclude=(), find=EOG, components=0
             r = np.corrcoef(np.vstack([sources, watched]))[:len(sources), len(sources):]
             scores = np.abs(r).max(axis=1)
     elif find != EOG:
-        raise ValueError("Components are found by {} or {}".format(EOG, FASTER))
+        raise ValueError("Components are found by {}, {} or {}".format(EOG, FASTER, MARA))
     elif eog:
         found, raw_scores = ica.find_bads_eog(fit, ch_name=eog, threshold=threshold, verbose="error")
         scores = np.max(np.abs(np.atleast_2d(raw_scores)), axis=0)
@@ -502,9 +728,19 @@ def run_ica(raw, eog_channels=("Fp1", "Fp2"), exclude=(), find=EOG, components=0
         whole = mne.io.RawArray(raw.data[:, finite] * 1e-6, info, verbose="error")
         cleaned[:, finite] = ica.apply(whole, verbose="error").get_data() * 1e6
     result = IcaResult(names, ica.get_components(), list(ica.exclude), scores, eog, method,
-                       [int(c) for c in found], manual, reasons)
+                       [int(c) for c in found], manual, reasons, artifact)
     out = derive(raw, cleaned)
+    if find == MARA:
+        out.cleaning.append("ICA components by MARA, {} of {} removed{}.".format(
+            len(reasons), ica.n_components_, ": " + _why(reasons) if reasons else ""))
+        if len(known) < len(names):
+            out.cleaning.append("MARA knows {} of the {} channels; not used to judge the maps: {}.".format(
+                len(known), len(names), ", ".join(n for n in names if n not in known)))
     if find == FASTER:
+        if 0 < components < 1 and ica.n_components == ica.n_components_:       # asked for a share, given a count
+            out.cleaning.append("ICA took all {} independent components: {:.0%} of the variance is in fewer than "
+                                "the {} that FASTER's rule compares.".format(ica.n_components_, components,
+                                                                      clean.fewest(clean.FASTER_Z)))
         out.cleaning.append("ICA components by {}, removed: {}.".format(find, _why(reasons)) if reasons else
                             "ICA components by {}: none found.".format(find))
         if not eog:
@@ -657,7 +893,7 @@ def cut_defined(raw, trials, conditions=(), tmin=0.0, tmax=4.0, reject_uv=0.0, m
         entry["flags"] = flags
     return Epochs(np.stack(kept), fs, list(raw.channel_names), labels, first, ids, rejected, meta,
                   unmeasured_channels(raw, [(m["sample"], m["count"]) for m in meta]),
-                  reference=raw.reference)
+                  reference=raw.reference, before_drop=list(raw.before_drop))
 
 
 def cut_epochs(raw, conditions=(), tmin=0.0, tmax=4.0, reject_uv=0.0, every=0.0, first=0.0, motion_limit=0.0,
@@ -728,7 +964,7 @@ def cut_epochs(raw, conditions=(), tmin=0.0, tmax=4.0, reject_uv=0.0, every=0.0,
         raise ValueError("No usable trials: " + "; ".join(sorted({r for _, _, r in rejected})))
     return Epochs(np.stack(kept), fs, list(raw.channel_names), labels, sample_index(tmin, fs) / fs, ids, rejected,
                   meta, unmeasured_channels(raw, [(m["sample"], m["count"]) for m in meta]),
-                  reference=raw.reference)
+                  reference=raw.reference, before_drop=list(raw.before_drop))
 
 
 def time_window(epochs, start=0.5, end=2.5):
@@ -954,6 +1190,63 @@ def welch_spectrum(epochs, window=1.0, overlap=0.5, detrend="constant", signal_m
     means = ({c: _welch(x, epochs.fs, window, overlap, detrend)[1] for c, x in _condition_waveforms(epochs).items()}
              if signal_mean else {})
     return Spectrum(freqs, power, epochs.names, epochs.labels, epochs.ids, signal_means=means)
+
+
+def multitaper_spectrum(epochs, bandwidth=0.0):
+    """Power spectral density of each whole trial and channel, averaged over orthogonal tapers (MNE-Python's
+    `psd_array_multitaper`). bandwidth (Hz): how wide around each frequency it averages; 0: 8 / trial length."""
+    from mne.time_frequency import psd_array_multitaper
+    if not np.isfinite(epochs.data).all():
+        raise ValueError("PSD needs trials without missing samples")
+    if bandwidth < 0:
+        raise ValueError("The bandwidth cannot be negative")
+    power, freqs = psd_array_multitaper(epochs.data, epochs.fs, bandwidth=bandwidth or None, adaptive=False,
+                                        normalization="full", verbose="error")
+    return Spectrum(freqs, power, epochs.names, epochs.labels, epochs.ids)
+
+
+def phase_locking(epochs, channels=("C3", "Cz", "C4"), fmin=8.0, fmax=30.0, step=1.0, cycles_low=4.0,
+                  cycles_high=8.0, start=0.0, end=0.0, progress=None):
+    """Inter-trial phase coherence per condition: the length of the mean of the trials' unit phase vectors, from
+    complex Morlet wavelets (MNE-Python) whose cycles grow evenly from the lowest frequency to the highest.
+    start / end (s): the part kept; the wavelets see the whole trial. Both 0: all of it."""
+    from mne.time_frequency import tfr_array_morlet
+    wanted = names_of(channels) or [n for n in epochs.names if n not in epochs.unmeasured]
+    missing = [n for n in wanted if n not in epochs.names]
+    if missing:
+        raise ValueError("Not in the trials: {}. They have {}".format(
+            ", ".join(missing), ", ".join(epochs.names[:12]) + (", …" if len(epochs.names) > 12 else "")))
+    if not 0 < fmin <= fmax < epochs.fs / 2 or step <= 0 or min(cycles_low, cycles_high) <= 0:
+        raise ValueError("Phase locking needs 0 < lowest ≤ highest < {:g} Hz, and a step and cycles above 0".format(
+            epochs.fs / 2))
+    if not np.isfinite(epochs.data).all():
+        raise ValueError("Phase locking needs trials without missing samples")
+    freqs = np.arange(fmin, fmax + 1e-9, step)
+    cycles = np.linspace(cycles_low, cycles_high, freqs.size)
+    # MNE-Python's wavelets reach five standard deviations, cycles / (2 pi f), to each side
+    longest = 2 * 5 * float((cycles / (2 * np.pi * freqs)).max())
+    length = epochs.data.shape[-1] / epochs.fs
+    if longest > length:
+        raise ValueError("The longest wavelet spans {:.1f} s, the trials {:.1f} s: fewer cycles, a higher lowest "
+                         "frequency, or longer trials".format(longest, length))
+    every = max(int(epochs.fs // 64), 1)
+    times = epochs.times[::every]
+    inside = np.ones(times.size, bool) if start == end == 0 else (times >= start - 1e-9) & (times <= end + 1e-9)
+    if not inside.any():
+        raise ValueError("No part of the trials lies from {:g} to {:g} s".format(start, end))
+    labels, maps = np.asarray(epochs.labels), {}
+    for condition in dict.fromkeys(epochs.labels):
+        rows = []
+        for name in wanted:
+            _say(progress, "Phase locking: {} · {}".format(condition, name))
+            x = epochs.data[labels == condition][:, [epochs.names.index(name)]]
+            waves = tfr_array_morlet(x, epochs.fs, freqs, n_cycles=cycles, output="complex", decim=every,
+                                     verbose="error")[:, 0]
+            size = np.abs(waves)
+            phases = np.divide(waves, size, out=np.zeros_like(waves), where=size > 0)
+            rows.append(np.abs(phases.mean(axis=0))[:, inside])
+        maps[condition] = np.stack(rows)
+    return PhaseLocking(wanted, freqs, times[inside], maps, {c: int((labels == c).sum()) for c in maps})
 
 
 def _amplitude(x, detrend):

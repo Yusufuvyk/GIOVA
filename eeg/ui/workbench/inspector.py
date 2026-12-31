@@ -17,7 +17,7 @@ from pyqtgraph.Qt import QtCore, QtWidgets
 from ...pipeline import block
 from ..theme import color, muted, plot_background
 from ..widgets import NoScrollComboBox, NoScrollIntBox, NoScrollSpinBox
-from .previews import EpochsPreview, PreviewWindow, _Preview, preview, short_list
+from .previews import EpochsPreview, PreviewWindow, _Preview, note, preview, short_list
 from .problems import ProblemBox
 from ..icons import only
 
@@ -377,7 +377,7 @@ class Inspector(QtWidgets.QWidget):
             found = self.graph.views.get(self.node_id)
         return found or {}
 
-    def show_node(self, graph, node_id, outputs=None):
+    def show_node(self, graph, node_id, outputs=None, changed=""):
         self._keep_choices()
         self.previews = {}
         self.graph, self.node_id = graph, node_id
@@ -480,7 +480,7 @@ class Inspector(QtWidgets.QWidget):
         column.addStretch(1)
         self._update_methods()
         self._update_response()
-        self.show_outputs(outputs)
+        self.show_outputs(outputs, changed)
 
     def _trial_picker(self):
         """The trials reaching Select trials, to click the good ones; a hint before the first run."""
@@ -654,8 +654,9 @@ class Inspector(QtWidgets.QWidget):
         if field is not None and field.kind == "path":
             field._browse()
 
-    def show_outputs(self, outputs):
-        """The node's outputs, when they match its settings as they are now."""
+    def show_outputs(self, outputs, changed=""):
+        """The node's outputs, when they match its settings as they are now; changed: what the block did to the
+        signal, in words."""
         if self.result_box is None:
             return
         self._keep_choices()
@@ -677,6 +678,11 @@ class Inspector(QtWidgets.QWidget):
         holder = QtWidgets.QWidget()
         holder.setLayout(header)
         self.result_box.addWidget(holder)
+        if changed:
+            said = note("Before and after: " + changed)
+            said.setToolTip("The rms of what this block took off or added, as a share of the channel's own rms before "
+                            "it. Whether that served decoding: Compare, Cleaning methods.")
+            self.result_box.addWidget(said)
         chosen = self._choices()
         for key, value in outputs.items():
             widget = preview(value)

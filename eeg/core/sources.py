@@ -25,7 +25,8 @@ class Recording:
 
     __slots__ = ("data", "fs", "channel_names", "timestamps", "path", "rail_uv", "events", "gap_samples",
                  "events_are_raw_markers", "channel_log", "motion", "motion_names", "motion_units",
-                 "original_fs", "unit_note", "bad_spans", "reading", "cleaning", "reference")
+                 "original_fs", "unit_note", "bad_spans", "reading", "cleaning", "reference",
+                 "before_drop")
 
     def __init__(self, data, fs, channel_names=None, timestamps=None, path=None,
                  rail_uv=None, events=None):
@@ -63,6 +64,9 @@ class Recording:
         #: What cleaning by rule decided on this recording (Bad channels, a robust average, ICA), in words: which
         #: channels or components, and why
         self.cleaning = []
+        #: every channel's name before Bad channels took some out, in order, so that they can be rebuilt once
+        #: everything else is clean; empty: none was taken out
+        self.before_drop = []
         #: The one channel every other is referenced to, once Re-reference has done it; "" unknown, or several
         self.reference = ""
 
@@ -317,6 +321,7 @@ def downsample(recording, target_hz):
                                                  "Analysis).".format(recording.fs, reduced.fs)]
     reduced.cleaning = list(recording.cleaning)
     reduced.reference = recording.reference
+    reduced.before_drop = list(recording.before_drop)
     if recording.motion is not None:
         reduced.motion = _decimate(recording.motion, factor)
         reduced.motion_names = list(recording.motion_names)

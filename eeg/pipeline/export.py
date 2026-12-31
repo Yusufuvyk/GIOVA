@@ -33,7 +33,7 @@ import textwrap
 
 from . import block
 from .bundle import bundle
-from .graph import EPOCHS, FEATURES, MODEL, SCORES, SPECTRUM, TF
+from .graph import EPOCHS, FEATURES, MODEL, PHASE, SCORES, SPECTRUM, TF
 from . import learn
 
 COMPUTE = "eeg.pipeline.compute"
@@ -46,16 +46,19 @@ FUNCTIONS = {
     "units": "convert_units", "channels": "pick_channels", "bad_channels": "repair_channels",
     "reference": "rereference", "line_noise": "remove_mains", "trial_reference": "rereference_trials",
     "clean_trials": "clean_trials",
-    "filter": "filter_recording", "resample": "downsample_recording", "ica": "run_ica", "epochs": "cut_epochs",
+    "filter": "filter_recording", "resample": "downsample_recording", "ica": "run_ica",
+    "eye_correction": "correct_eyes", "wavelet_ica": "wavelet_ica", "epochs": "cut_epochs",
+    "rebuild_channels": "rebuild_channels",
     "window": "time_window", "trial_filter": "filter_trials", "select_trials": "select_trials",
     "wavelet_denoise": "wavelet_denoise", "dwt_bands": "dwt_bands", "filter_bank": "filter_bank",
+    "multitaper": "multitaper_spectrum", "itpc": "phase_locking",
     "baseline": "subtract_baseline", "psd": "welch_spectrum", "fft": "fft_spectrum", "band_power": "band_power",
     "features": "signal_features", "erd": "time_frequency", "compare_windows": "compare_windows",
     "cross_validate": "evaluate", "trial_channels": "pick_trial_channels",
 }
 #: what a last block gives -> the figure main() draws of it (pipeline.api)
 SHOW = {SCORES: "show_scores", SPECTRUM: "show_spectrum", EPOCHS: "show_epochs", FEATURES: "show_features",
-        TF: "show_tf"}
+        TF: "show_tf", PHASE: "show_phase"}
 #: file suffix -> the reader a Recording block of that file uses
 MNE_SUFFIXES = (".edf", ".bdf", ".gdf", ".fif", ".set", ".vhdr")
 #: import name -> what pip installs it as
@@ -130,7 +133,7 @@ def step_code(kind, params):
     """
     p = dict(params)
     own = {"augment": "Augment", "csp": "CSP", "fbcsp": "FBCSP", "mibif": "MIBIF", "nbpw": "NBPW",
-           "select": "SelectBest"}
+           "select": "SelectBest", "pca": "Components"}
     if kind in own:
         if kind == "augment":
             arguments = "copies={!r}, noise={!r}, scale={!r}, shift={!r}, seed=seed".format(
@@ -143,6 +146,8 @@ def step_code(kind, params):
             arguments = "k={!r}, pair_size={!r}".format(p["k"], p["pair_size"])
         elif kind == "select":
             arguments = "k={!r}, seed=seed".format(p["k"])
+        elif kind == "pca":
+            arguments = "components={!r}, seed=seed".format(p["components"])
         else:
             arguments = ""
         return "{}({})".format(own[kind], arguments), [(LEARN, own[kind])], []
@@ -273,7 +278,16 @@ def _parts(graph):
             function = reader(path)
             # the part of a file (condition) only means something to MATLAB files
             skip = ("path",) if function in ("read_mat_recording", "read_recording") else ("path", "condition")
-            args = [_value(path)] + _changed(graph, node_id, skip=skip)
+            events = graph.params(node_id)["event_table"]
+            if events:
+                # read as it is, then given the events written down, which are renamed and moved in place of the file's
+                part = [a for a in _changed(graph, node_id, skip=skip) if a.startswith("condition=")]
+                roots.append((COMPUTE, function))
+                args = ["{}({})".format(function, ", ".join([_value(path)] + part)), _value(events)]
+                function, skip = "with_written_events", ("path", "condition", "event_table")
+                args += _changed(graph, node_id, skip=skip)
+            else:
+                args = [_value(path)] + _changed(graph, node_id, skip=skip)
         else:
             function = FUNCTIONS[node.type]
             feeds = graph.feeds(node_id)

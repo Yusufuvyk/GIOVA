@@ -1,8 +1,9 @@
 """The icon rail down the window's left edge, and the one side panel beside it.
 
 GIOVA's layout: the modes at the top of the rail (Home,
-Live monitor, Workbench, Games when it is on), the side panels below a line (Projects in every mode,
-Blocks and Library on the Workbench), Help and Settings at the bottom. Icons alone: the name and the
+Live monitor, Workbench, Curator, Games when it is on, Anitta), the side panels below a line (Projects in
+every mode, Blocks and Library on the Workbench), Anitta beside the page, Help and Settings at the bottom.
+Icons alone: the name and the
 shortcut are in the tooltip, the one in use is drawn in the accent colour.
 
 One panel is open at a time, beside the rail. A click on the open panel's icon folds it away; which
@@ -61,9 +62,11 @@ class IconRail(QtWidgets.QWidget):
     panel_chosen = QtCore.Signal(str)        # the panel's name: open it, or fold it if it is the open one
     help_clicked = QtCore.Signal()
     settings_clicked = QtCore.Signal()
+    beside_clicked = QtCore.Signal()
 
-    def __init__(self, modes, panels, mark=None):
-        """`modes` and `panels`: (key, icon, title, shortcut) each; `mark` a widget at the very top."""
+    def __init__(self, modes, panels, mark=None, beside=""):
+        """`modes` and `panels`: (key, icon, title, shortcut) each; `mark` a widget at the very top; `beside` the
+        shortcut of the panel on the other side of the page, Anitta's."""
         super().__init__()
         self.setFixedWidth(WIDTH)
         self.setObjectName("rail")
@@ -97,6 +100,10 @@ class IconRail(QtWidgets.QWidget):
             self.panels[key] = button
             column.addWidget(button, 0, QtCore.Qt.AlignmentFlag.AlignHCenter)
         column.addStretch(1)
+        # at the foot, apart from the panels on the left: it opens on the right, whatever the mode
+        self.beside_button = RailButton("Beside", "panel-right", "Anitta beside this page", beside)
+        self.beside_button.clicked.connect(self.beside_clicked.emit)
+        column.addWidget(self.beside_button, 0, QtCore.Qt.AlignmentFlag.AlignHCenter)
         self.help_button = RailButton("Help", "circle-help", "Help", "F1")
         self.help_button.setCheckable(False)
         self.help_button.clicked.connect(self.help_clicked.emit)

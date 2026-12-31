@@ -279,7 +279,7 @@ class AdvancedSettings(QtWidgets.QWidget):
 MODE_PAGES = {
     "Monitor": ("Recording", "Interface", "Graphs", "Monitor", "Files", "OpenBCI boards", "Advanced"),
     # the Workbench sets everything in its blocks; the PSD unit (Graphs) is set from Home or the Monitor
-    "Workbench": ("Interface", "Advanced"),
+    "Workbench": ("Interface", "Obsidian", "Advanced"),
     "Games": ("Recording", "Interface", "Monitor", "OpenBCI boards", "Advanced"),
 }
 

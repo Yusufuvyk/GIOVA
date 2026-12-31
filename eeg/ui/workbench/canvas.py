@@ -23,7 +23,7 @@ import time
 
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from ...pipeline import block, graph as g
+from ...pipeline import REGISTRY, block, graph as g
 from ..icons import only
 from ..theme import color
 
@@ -31,10 +31,10 @@ from ..theme import color
 #: dark and the light sheet alike, and no red - on GIOVA's sheet red only means an error.
 TYPE_COLOURS = {g.RAW: "#5B8FD0", g.EPOCHS: "#3FA89A", g.SPECTRUM: "#D2A04A", g.FEATURES: "#9A7FD0",
                 g.MODEL: "#8B97A8", g.SCORES: "#C07AA6", g.TF: "#C98A4E", g.ICA: "#6FA8C8",
-                g.CONTRAST: "#7FAE5A"}
+                g.CONTRAST: "#7FAE5A", g.PHASE: "#B58BD6"}
 TYPE_NAMES = {g.RAW: "recording", g.EPOCHS: "trials", g.SPECTRUM: "spectrum", g.FEATURES: "features",
               g.MODEL: "model", g.SCORES: "scores", g.TF: "time-frequency", g.ICA: "ICA components",
-              g.CONTRAST: "windows compared"}
+              g.CONTRAST: "windows compared", g.PHASE: "phase locking"}
 #: The thin band along the top of a block, by its category (kept on top, as in v3, at the user's choice on
 #: 31 October 2026): muted, so the block body stays neutral and the accent (selection) and the state colours
 #: stand out. Machine learning's steps share one mauve
@@ -88,6 +88,11 @@ MAJOR = 5
 STRIP = 8
 
 
+def only_shown(port, output):
+    """True for a result no block takes (scores, a map, an ICA's components): it is looked at, not wired on."""
+    return output and not any(set(port.types) & set(p.types) for kind in REGISTRY.values() for p in kind.inputs)
+
+
 class PortItem(QtWidgets.QGraphicsEllipseItem):
     def __init__(self, node_item, port, output):
         super().__init__(-PORT, -PORT, 2 * PORT, 2 * PORT, node_item)
@@ -107,6 +112,14 @@ class PortItem(QtWidgets.QGraphicsEllipseItem):
         self.setCursor(QtCore.Qt.CursorShape.CrossCursor)
         kinds = " or ".join(TYPE_NAMES[t] for t in port.types)
         self.setToolTip("{} - {}{}".format(port.label or port.name, kinds, " (optional)" if port.optional else ""))
+        #: a ring, not a dot: nothing is wired from it
+        self.only_shown = only_shown(port, output)
+        if self.only_shown:
+            self.setBrush(QtGui.QColor(color("block")))
+            self.setPen(QtGui.QPen(QtGui.QColor(TYPE_COLOURS[self.type]), 1.8))
+            self.setCursor(QtCore.Qt.CursorShape.ArrowCursor)
+            self.setToolTip("{} - a result to look at: select the block to see it. No block takes it".format(
+                port.label or port.name))
         self.wires = []
 
     @property
@@ -212,11 +225,14 @@ class NodeItem(QtWidgets.QGraphicsObject):
             painter.drawText(QtCore.QRectF(12, item.y() - 9, half, 18), QtCore.Qt.AlignmentFlag.AlignVCenter,
                              metrics.elidedText(item.port.label or item.port.name,
                                                 QtCore.Qt.TextElideMode.ElideRight, int(half)))
-        for item in self.outputs:
-            painter.drawText(QtCore.QRectF(WIDTH / 2 + 2, item.y() - 9, half, 18),
+        for k, item in enumerate(self.outputs):
+            text = item.port.label or item.port.name
+            room = half
+            if item.only_shown and k >= len(self.inputs):       # no input on this line: the whole width is free
+                text, room = text + " · to look at", WIDTH - 24
+            painter.drawText(QtCore.QRectF(WIDTH - 12 - room, item.y() - 9, room, 18),
                              QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.AlignmentFlag.AlignRight,
-                             metrics.elidedText(item.port.label or item.port.name,
-                                                QtCore.Qt.TextElideMode.ElideRight, int(half)))
+                             metrics.elidedText(text, QtCore.Qt.TextElideMode.ElideRight, int(room)))
         if self.result or self.message:
             painter.setPen(QtGui.QColor({"error": color("bad"), "stale": color("stale"),
                                          "running": color("accent")}.get(self.state, color("good"))))
@@ -266,7 +282,15 @@ class WireItem(QtWidgets.QGraphicsPathItem):
         self.reroute()
 
     def reroute(self):
-        self.setPath(curve(self.source.scenePos(), self.target.scenePos()))
+        a, b = self.source.scenePos(), self.target.scenePos()
+        above, below = self.source.node_item, self.target.node_item
+        room = below.pos().y() - (above.pos().y() + above.height + 22)      # 22: the result under a card
+        if b.x() < a.x() and room >= 10:
+            # on to a line below: around the cards, through the gap over the target's line
+            lane = below.pos().y() - min(16 + 7 * below.inputs.index(self.target), room - 4)
+            self.setPath(around(a, b, lane))
+        else:
+            self.setPath(curve(a, b))
 
     def paint(self, painter, option, widget=None):
         pen = QtGui.QPen(self.colour, 3.2 if self.isSelected() else 2.0)
@@ -294,6 +318,21 @@ def curve(a, b):
     return path
 
 
+def around(a, b, lane, aside=22.0, radius=10.0):
+    """A wire back to the left: out of `a`, down beside its card, along the height `lane`, down and into `b`."""
+    corners = [a, QtCore.QPointF(a.x() + aside, a.y()), QtCore.QPointF(a.x() + aside, lane),
+               QtCore.QPointF(b.x() - aside, lane), QtCore.QPointF(b.x() - aside, b.y()), b]
+    path = QtGui.QPainterPath(a)
+    for before, corner, after in zip(corners, corners[1:], corners[2:]):
+        for other, draw in ((before, path.lineTo), (after, lambda p, c=corner: path.quadTo(c, p))):
+            way = other - corner
+            length = math.hypot(way.x(), way.y())
+            # rounded, by at most half of what lies between two corners
+            draw(corner + way * (min(radius, length / 2) / length if length else 0.0))
+    path.lineTo(b)
+    return path
+
+
 def _blocks(count):
     return "{} block{}".format(count, "" if count == 1 else "s")
 
@@ -306,12 +345,14 @@ def add_view_actions(menu, canvas):
     menu.addSeparator()
     menu.addAction("The whole pipeline\t1", lambda: canvas.fit(smooth=True))
     menu.addAction("The selected blocks\t2", canvas.zoom_to_selection)
+    menu.addSeparator()
+    menu.addAction("Tidy up the blocks\tT", canvas.tidy).setEnabled(len(canvas.cards) > 1)
 
 
 class ZoomBar(QtWidgets.QFrame):
     """The sheet's view controls in its lower left corner: zoom out, the level (a menu of levels, and of the
-    whole pipeline or the selection), zoom in, and the whole pipeline. They change what is seen, never the
-    pipeline."""
+    whole pipeline or the selection), zoom in, and the whole pipeline: these change what is seen, never the
+    pipeline. Tidy up places the blocks anew."""
 
     def __init__(self, canvas):
         super().__init__(canvas)
@@ -340,7 +381,10 @@ class ZoomBar(QtWidgets.QFrame):
         larger.clicked.connect(lambda: canvas.zoom(ZOOM_STEP))
         whole = only(QtWidgets.QToolButton(), "scan", "The whole pipeline", "1", size=16)
         whole.clicked.connect(lambda: canvas.fit(smooth=True))
-        for button in (smaller, self.level, larger, whole):
+        tidy = only(QtWidgets.QToolButton(), "layout-grid", "Tidy up", "T", size=16,
+                    more="The blocks (or the two or more selected) in lines that fit the window. Ctrl+Z puts them back")
+        tidy.clicked.connect(lambda: canvas.tidy())
+        for button in (smaller, self.level, larger, whole, tidy):
             row.addWidget(button)
         canvas.zoom_changed.connect(self.show_level)
         self.show_level(1.0)
@@ -393,6 +437,10 @@ class Canvas(QtWidgets.QGraphicsView):
         self._pan = None
         self._panned = False
         self._space = False
+        #: the right button's press: [where on the sheet, the box it draws (a QRubberBand) once it is dragged]
+        self._box = None
+        #: the right button drew a box: its release must not open the menu; a menu asked for while it is down
+        self._boxed, self._menu_asked = False, None
         self.dragged = False
         #: templates and files keep their own places; only hand-dragged blocks snap
         self.snapping = False
@@ -563,6 +611,36 @@ class Canvas(QtWidgets.QGraphicsView):
         return True
 
     # ---------------- several blocks at once ----------------
+
+    def tidy(self):
+        """The blocks in lines that fit the window, in the pipeline's order; with two or more selected, only those,
+        from where the upper left one stands. One edit: Ctrl+Z puts them back. False when nothing moved."""
+        chosen = self.selected_blocks()
+        some = 1 < len(chosen) < len(self.graph.nodes)
+        if not some:
+            chosen = list(self.graph.nodes)
+        if len(chosen) < 2 or self.pressing or self._drag is not None:
+            return False
+        whole = self.graph.to_dict()
+        inside = set(chosen)
+        part = g.Graph.from_dict(dict(
+            version=g.VERSION, nodes=[n for n in whole["nodes"] if n["id"] in inside],
+            wires=[w for w in whole["wires"] if w["source"] in inside and w["target"] in inside]))
+        places = [self.graph.nodes[n].position for n in chosen]
+        # as many side by side as the window shows at 90 %
+        across = min(max(int(self.viewport().width() / (0.9 * (WIDTH + 44))), 4), 8)
+        part.arrange(per_line=across, corner=(min(x for x, _ in places), min(y for _, y in places)))
+        moved = [n for n in chosen if tuple(part.nodes[n].position) != tuple(self.graph.nodes[n].position)]
+        if moved:
+            self.snapping = False
+            for node_id in moved:
+                self.cards[node_id].setPos(*part.nodes[node_id].position)
+            self.snapping = True
+            self.dragged = False
+            self.moved.emit()
+        if not some:
+            self.fit(smooth=True)
+        return bool(moved)
 
     def selected_blocks(self):
         """The selected blocks' ids, in the pipeline's order."""
@@ -900,7 +978,12 @@ class Canvas(QtWidgets.QGraphicsView):
     def mousePressEvent(self, event):
         self.settle()
         if event.button() == QtCore.Qt.MouseButton.RightButton:
-            event.accept()                       # only its menu: Qt would clear the selection the menu is for
+            # its menu, or dragged a box that selects: Qt would clear the selection the menu is for
+            self._end_box()
+            self._boxed, self._menu_asked = False, None
+            if self._pan is None and self._drag is None and not self.pressing:
+                self._box = [self.mapToScene(event.position().toPoint()), None]
+            event.accept()
             return
         left = event.button() == QtCore.Qt.MouseButton.LeftButton
         # empty sheet under a plain left press: move around, as a touchpad's click-and-drag would (unless a
@@ -916,13 +999,52 @@ class Canvas(QtWidgets.QGraphicsView):
             return
         port = self._port_at(event.position().toPoint()) if event.button() == QtCore.Qt.MouseButton.LeftButton else None
         if port is not None:
-            self.start_wire(port)
+            if port.only_shown:
+                self.select(port.node_id)
+                self.message.emit("{} is a result to look at, beside the settings: no block takes it".format(
+                    port.port.label or port.port.name))
+            else:
+                self.start_wire(port)
             event.accept()
             return
         self.pressing = event.button() == QtCore.Qt.MouseButton.LeftButton
         super().mousePressEvent(event)
 
+    def _draw_box(self, event):
+        """The right button dragged: a box, and the blocks and wires it touches selected (Ctrl: beside those
+        selected before)."""
+        start, band = self._box
+        here = event.position().toPoint()
+        corner = self.mapFromScene(start)              # on the sheet, so scrolling meanwhile does not shift it
+        if band is None:
+            if (here - corner).manhattanLength() < QtWidgets.QApplication.startDragDistance():
+                return
+            band = self._box[1] = QtWidgets.QRubberBand(QtWidgets.QRubberBand.Shape.Rectangle, self.viewport())
+            self._boxed = True
+        box = QtCore.QRect(corner, here).normalized()
+        band.setGeometry(box)
+        band.show()
+        area = QtGui.QPainterPath()
+        area.addPolygon(self.mapToScene(box))
+        area.closeSubpath()
+        add = event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier
+        self.scene().setSelectionArea(
+            area, QtCore.Qt.ItemSelectionOperation.AddToSelection if add else
+            QtCore.Qt.ItemSelectionOperation.ReplaceSelection,
+            QtCore.Qt.ItemSelectionMode.IntersectsItemShape, self.viewportTransform())
+
+    def _end_box(self):
+        if self._box is not None and self._box[1] is not None:
+            self._box[1].hide()
+            self._box[1].deleteLater()
+        self._box = None
+
     def mouseMoveEvent(self, event):
+        if self._box is not None:
+            if event.buttons() & QtCore.Qt.MouseButton.RightButton:
+                self._draw_box(event)
+                return
+            self._end_box()                            # the button was let go outside the window
         if self._pan is not None:
             delta = event.position().toPoint() - self._pan
             self._pan = event.position().toPoint()
@@ -976,6 +1098,13 @@ class Canvas(QtWidgets.QGraphicsView):
             QtWidgets.QGraphicsView.mouseMoveEvent(self, move)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == QtCore.Qt.MouseButton.RightButton:
+            self._end_box()
+            asked, self._menu_asked = self._menu_asked, None
+            event.accept()
+            if asked is not None and not self._boxed:
+                self.open_menu(*asked)
+            return
         self._edge.stop()
         self._mouse = None
         if self._pan is not None:
@@ -1062,6 +1191,8 @@ class Canvas(QtWidgets.QGraphicsView):
             self.zoom_to(1.0)
         elif event.key() == QtCore.Qt.Key.Key_2 and not event.modifiers():
             self.zoom_to_selection()
+        elif event.key() == QtCore.Qt.Key.Key_T and not event.modifiers():
+            self.tidy()
         elif event.key() in (QtCore.Qt.Key.Key_Plus, QtCore.Qt.Key.Key_Equal):
             self.zoom(ZOOM_STEP)
         elif event.key() == QtCore.Qt.Key.Key_Minus:
@@ -1077,7 +1208,20 @@ class Canvas(QtWidgets.QGraphicsView):
             super().keyReleaseEvent(event)
 
     def contextMenuEvent(self, event):
-        self.menu_at(event.pos()).exec(event.globalPos())
+        """The right button's menu, unless it drew a box. Windows asks for it at the button's release, Linux at
+        its press: there it waits for the release, when it is known whether the button was dragged."""
+        event.accept()
+        if event.reason() == QtGui.QContextMenuEvent.Reason.Mouse:
+            if self._box is not None:
+                self._menu_asked = (event.pos(), event.globalPos())
+                return
+            if self._boxed:
+                self._boxed = False
+                return
+        self.open_menu(event.pos(), event.globalPos())
+
+    def open_menu(self, view_pos, screen_pos):
+        self.menu_at(view_pos).exec(screen_pos)
 
     def menu_at(self, view_pos):
         """The menu for what is at a point of the view: a block, or the selection it is part of; else the sheet."""

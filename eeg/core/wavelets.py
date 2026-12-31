@@ -58,6 +58,24 @@ def denoise(x, wavelet="db4", level=4, mode="hard", threshold=0.0):
     return pywt.waverec(coefficients, wavelet)[:len(x)], used, level
 
 
+def large_part(x, wavelet="coif5", level=5, times=1.0):
+    """What stands out of `x`: its stationary wavelet transform with every coefficient, the slowest ones too,
+    softly thresholded at `times` the universal threshold, rebuilt. In a component of wavelet-enhanced ICA this is
+    the artifact, and what is left is the brain's (HAPPE's wICA.m)."""
+    import pywt
+    x = np.asarray(x, dtype=float)
+    block = 2 ** int(level)
+    padded = np.pad(x, (0, -len(x) % block))
+    threshold = universal_threshold(pywt.dwt(padded, "db1")[1])
+    # sqrt(2 ln n) counts the samples, not the coefficients of one level, as MATLAB's ddencmp does
+    threshold *= times * np.sqrt(np.log(len(padded)) / np.log(len(padded) // 2))
+    if not threshold > 0:
+        return np.zeros_like(x)                 # a flat or stepped signal has no noise to stand out of
+    parts = [tuple(pywt.threshold(c, threshold, mode="soft") for c in pair)
+             for pair in pywt.swt(padded, wavelet, level=int(level))]
+    return pywt.iswt(parts, wavelet)[:len(x)]
+
+
 def bands(x, fs, wavelet="db4", level=6):
     """[(name, low Hz, high Hz, signal)] slow to fast: each coefficient array rebuilt on its own.
 

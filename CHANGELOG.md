@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.2.0 (2026-12-31)
+
+- **Two more cleaning pipelines in the Library: HAPPE and BEAPP.** *Gabard-Durnam 2018 · HAPPE* (version 1.0, not the
+  later HAPPE 4) takes out bad channels,
+  subtracts what stands out of the independent components (wavelet ICA), removes the components MARA calls artifacts,
+  and puts the channels back in. *Levin 2018 · BEAPP* cleans with ICA and MARA and gives the power spectrum and phase
+  locking. Every step was compared with the original programs running in MATLAB; each profile says what agreed and how it
+  differs from its paper.
+- **New blocks.** *Wavelet ICA*; *Rebuild channels* (brings back, in every trial, the channels left out);
+  *Multitaper PSD*; *Phase locking (ITPC)*; *PCA*, fitted on the training trials of each fold; *Eye correction*, a
+  regression of blinks that keeps the response.
+- **ICA can find artifacts with MARA**, and solve with extended infomax. *Components: 0* takes as many as there are
+  independent channels. Its second output says that it is there to look at.
+- **Compare: cleaning methods, one classifier.** Under **+**, PREP, FASTER, HAPPE and BEAPP are each followed by the same
+  8-30 Hz band, CSP and LDA, beside the recording as it is, with the events and window of your own pipeline.
+- **Compare: first recordings, tested on later ones**, and **across people**. The window says whose each recording is
+  before it starts, and the test between pipelines counts people, not files.
+- **Compare closes with the button that opened it.** Its pipelines and results stay.
+- **Before and after cleaning.** A cleaning block says how much of the signal it changed; reports list channels,
+  components and trials beside it.
+- **A report goes to Obsidian.** The arrow beside *Report* writes it as a note, with its figures, tables and properties,
+  into the vault you choose; *Settings, Obsidian* keeps the choice. Markdown is also a format to save a report in.
+- **FASTER works on recordings with one large artifact.** Where 99% of the variance sat in fewer than the 11 components
+  its rule compares, it stopped with an error; it now takes all independent components, and says so.
+- **Clearer messages.** A headset that does not start says what to check for that device, and a step that runs out of
+  memory says so and what helps.
+- **A report made in the dark theme is readable.** The accuracy and what each figure shows were printed almost white
+  on white. The ROC curve has the dashed line of a random classifier that its note speaks of.
+- **The dark window stays dark after a report.** Saving one could leave the selected block and its settings white.
+- **Mains warning.** Line noise and Filter say so when the recording's mains is at 50 Hz and they are set to 60, or the
+  other way round.
+- **Long pipelines are laid out in lines**, not one long row. **T**, or *Tidy up* in the zoom bar, lays out the sheet
+  open now; a sheet you arranged by hand is not touched until you ask.
+- **A selection box with the right button.** Drag with it on empty sheet; a click still opens the menu.
+- **Curator is a page of GIOVA**: recordings that arrive mixed, sorted by subject, with notes, designs and EDF+ export.
+- **Anitta**, an assistant that builds pipelines from a question, has a place in the window. She is a program of her own
+  and is not in the download.
+- **Events written down.** The Recording block takes a table of events for a file that has none.
+- A pipeline with a BrainFlow file can be exported again. Files can be analysed without the headset library.
+
 ## 1.1.0 (2026-12-23)
 
 - **Copy a whole pipeline.** On the Workbench's sheet Ctrl+A selects every block, Ctrl+C, X, V and D copy, cut, paste

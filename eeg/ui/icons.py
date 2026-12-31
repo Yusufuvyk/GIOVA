@@ -210,6 +210,10 @@ SHAPES = {
         '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.'
         '35 8.36A2 2 0 0 1 4.49 12H2" />'
     ),
+    'layout-grid': (
+        '<rect width="7" height="7" x="3" y="3" rx="1" /> <rect width="7" height="7" x="14" y="3" rx="1" /> <rect'
+        ' width="7" height="7" x="14" y="14" rx="1" /> <rect width="7" height="7" x="3" y="14" rx="1" />'
+    ),
     'workflow': (
         '<rect width="8" height="8" x="3" y="3" rx="2" /> <path d="M7 11v4a2 2 0 0 0 2 2h4" /> <rect width="8" '
         'height="8" x="13" y="13" rx="2" />'
@@ -227,6 +231,13 @@ SHAPES = {
     ),
     'library': (
         '<path d="m16 6 4 14" /> <path d="M12 6v14" /> <path d="M8 8v12" /> <path d="M4 4v16" />'
+    ),
+    'archive': (
+        '<rect width="20" height="5" x="2" y="3" rx="1" /> <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /> '
+        '<path d="M10 12h4" />'
+    ),
+    'panel-right': (
+        '<rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M15 3v18" />'
     ),
     'zoom-in': (
         '<circle cx="11" cy="11" r="8" /> <line x1="21" x2="16.65" y1="21" y2="16.65" /> <line x1="11" x2'

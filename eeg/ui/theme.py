@@ -107,6 +107,21 @@ def paper():
         pg.setConfigOptions(**before)
 
 
+def window_events():
+    """Let the program handle its events (a widget being laid out needs that) inside `paper()`: the window behind is
+    drawn in its own colours meanwhile. A block redrawn while a report was written stayed white on the dark sheet."""
+    import pyqtgraph as pg
+    global _paper
+    kept, on_paper = _paper, {key: pg.getConfigOption(key) for key in ("background", "foreground")}
+    _paper = 0
+    pg.setConfigOptions(background=plot_background(), foreground=plot_foreground())
+    try:
+        QtWidgets.QApplication.processEvents()
+    finally:
+        _paper = kept
+        pg.setConfigOptions(**on_paper)
+
+
 def colours():
     """Every role's colour for what is being built now: the window's theme, or the page inside `paper()`."""
     return PAPER if _paper else DARK if window_is_dark() else LIGHT
@@ -210,7 +225,8 @@ def use_theme(app):
 def for_paper(widget):
     """A widget built inside `paper()`, drawn as on paper though the window around it is dark."""
     widget.setPalette(palette())
-    widget.setStyleSheet(app_stylesheet())
+    # Said for labels too: one without a colour of its own keeps the window's, light on white from the dark theme.
+    widget.setStyleSheet(app_stylesheet() + "QLabel {{ color: {}; }}".format(colours()["text"]))
     return widget
 
 

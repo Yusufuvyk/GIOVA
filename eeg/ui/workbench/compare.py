@@ -9,6 +9,7 @@ recordings, which two separate means cannot tell.
 Runs in the background; Stop ends it after the recording in hand. Results save
 as CSV or as a report.
 """
+import json
 from pathlib import Path
 
 import numpy as np
@@ -18,19 +19,40 @@ from ...pipeline import Graph, batch, templates
 from ..preferences import data_dir, setting, user_settings
 from ..theme import color, muted
 from ..icons import only, put
-from ..widgets import NoScrollComboBox
+from ..widgets import NoScrollComboBox, NoScrollIntBox
 from ...pipeline import literature
-from .. import recent
+from .. import obsidian, recent
 from ..jobs import activity, busy
+from ..obsidian import report_menu
 from .page import library_menu, ready_made
 from .report import ask_path, comparison_plot, comparison_report, saved_text
 
 #: How a pipeline is judged on the recordings, as offered in the window
 EVALUATIONS = (("Within each recording", batch.WITHIN),
-               ("Across recordings (train on the others)", batch.ACROSS))
+               ("Across recordings (train on the others)", batch.ACROSS),
+               ("Across people (train on the others)", batch.PEOPLE),
+               ("First recordings, tested on later ones", batch.LATER))
 
 #: Files a folder is searched for when it is added.
 RECORDING_PATTERNS = ("*.mat", "*.edf", "*.bdf", "*.gdf", "*.vhdr", "*.fif", "*.set", "*.csv")
+
+
+def _computed(graph):
+    """What of a sheet's pipeline Compare reads: its name, blocks, settings and wires, not where they stand."""
+    whole = graph.to_dict()
+    return json.dumps([graph.name, [[n["id"], n["type"], n["params"]] for n in whole["nodes"]], whole["wires"]],
+                      sort_keys=True, default=str)
+
+
+WHOSE = ("Whose a recording is comes from sub-<name> in the file's or folder's name, else from the file's name without "
+         "its run, session or date, else from the folder")
+#: characters of file names there is room for under step 3
+NAMES_SHOWN = 300
+
+
+def _first(lines, n):
+    """The first `n` lines, and how many are left."""
+    return "\n".join(lines[:n] + (["… and {} more".format(len(lines) - n)] if len(lines) > n else []))
 
 
 class CompareJob(QtCore.QRunnable):
@@ -38,16 +60,19 @@ class CompareJob(QtCore.QRunnable):
         progress = QtCore.Signal(str)
         done = QtCore.Signal(object, str)
 
-    def __init__(self, graphs, paths, evaluation=batch.WITHIN):
+    def __init__(self, graphs, paths, evaluation=batch.WITHIN, train=2):
         super().__init__()
-        self.graphs, self.paths, self.evaluation = graphs, paths, evaluation
+        self.graphs, self.paths, self.evaluation, self.train = graphs, paths, evaluation, train
         self.stopping = False
         self.signals = CompareJob.Signals()
 
     def run(self):
         try:
-            run = batch.across if self.evaluation == batch.ACROSS else batch.compare
-            result = run(self.graphs, self.paths, progress=self.signals.progress.emit, stop=lambda: self.stopping)
+            how = dict(progress=self.signals.progress.emit, stop=lambda: self.stopping)
+            if self.evaluation == batch.WITHIN:
+                result = batch.compare(self.graphs, self.paths, **how)
+            else:
+                result = batch.across(self.graphs, self.paths, evaluation=self.evaluation, train=self.train, **how)
             self.signals.done.emit(result, "")
         except Exception as exc:              # reported in the window, never lost
             self.signals.done.emit(None, "{}: {}".format(type(exc).__name__, exc))
@@ -64,6 +89,10 @@ class CompareWindow(QtWidgets.QDialog):
         self.setWindowTitle("Compare pipelines")
         self.setWindowFlag(QtCore.Qt.WindowType.WindowMaximizeButtonHint, True)
         self.graphs = []              # (Graph, where it came from)
+        #: the sheets' own pipelines behind the copies listed: id of the copy -> (the sheet's Graph, as it was read)
+        self._sheets = {}
+        #: sheets whose pipeline was taken out of the list by hand: not put back when Compare is opened again
+        self._left_out = []
         self.result = None
         self.job = None
 
@@ -88,6 +117,17 @@ class CompareWindow(QtWidgets.QDialog):
             ready.addAction(title, lambda t=title: self.add_pipeline(templates.TEMPLATES[t](), "template"))
         library_menu(menu, lambda t: self.add_pipeline(ready_made(t), "literature"),
                      lambda: [self.add_pipeline(build(), "literature") for build in literature.LIBRARY.values()])
+        cleaning = menu.addMenu("Cleaning methods, one classifier")
+        cleaning.setToolTipsVisible(True)
+        for mains in (50, 60):
+            side = cleaning.addMenu("Mains {} Hz".format(mains))
+            side.setToolTipsVisible(True)
+            side.addAction("All of them, and none", lambda m=mains: self.add_cleaning(mains=m)).setToolTip(
+                "Every method followed by the same 8-30 Hz band, CSP and LDA, beside the recording as it is: which "
+                "cleaning serves decoding")
+            side.addSeparator()
+            for title in (literature.NO_CLEANING, *literature.CLEANING):
+                side.addAction(title, lambda t=title, m=mains: self.add_cleaning([t], m))
         add_pipeline.setMenu(menu)
         drop = only(QtWidgets.QToolButton(), "minus", "Remove the pipeline selected")
         drop.clicked.connect(self._remove_pipeline)
@@ -108,7 +148,22 @@ class CompareWindow(QtWidgets.QDialog):
         self.evaluation.setToolTip("Within: each recording cross-validated on its own trials. Across: each "
                                    "recording tested with a model trained on all the others - does it carry "
                                    "over to a recording it never saw? Usually much harder. Each file counts as "
-                                   "one recording: two files of one person are not kept apart.")
+                                   "one recording: two files of one person are not kept apart. Across people: "
+                                   "trained on the other people's recordings only. First recordings, tested on "
+                                   "later ones: for each person, as a BCI is used - calibrated first, then online.")
+        self.train = NoScrollIntBox()
+        self.train.setRange(1, 50)
+        self.train.setValue(2)
+        self.train.setPrefix("Train on the first ")
+        self.train.setToolTip("How many of each person's recordings, in the order of their names, the model learns "
+                              "from. It is tested on each of the later ones.")
+        self.whose = QtWidgets.QLabel()
+        self.whose.setWordWrap(True)
+        self.whose.setStyleSheet(muted())
+        self.evaluation.currentIndexChanged.connect(self._show_grouping)
+        self.train.valueChanged.connect(self._show_grouping)
+        self.recordings.model().rowsInserted.connect(self._show_grouping)
+        self.recordings.model().rowsRemoved.connect(self._show_grouping)
         self.run_button = put(QtWidgets.QPushButton(), "play", "Compare", primary=True)
         self.run_button.setProperty("primary", True)
         self.run_button.clicked.connect(lambda: self.stop() if self.job is not None else self.run())
@@ -125,6 +180,7 @@ class CompareWindow(QtWidgets.QDialog):
         self.save_report = only(QtWidgets.QToolButton(), "file-text", "Report",
                                 more="The comparison as PDF, Word, web page or figures")
         self.save_report.clicked.connect(lambda: self.save_report_as())
+        report_menu(self.save_report, self.save_report_as, self.report_to_obsidian)
         for b in (self.save_csv, self.save_report):
             b.setEnabled(False)
 
@@ -155,6 +211,8 @@ class CompareWindow(QtWidgets.QDialog):
         go = QtWidgets.QVBoxLayout()
         go.setSpacing(8)
         go.addWidget(self.evaluation)
+        go.addWidget(self.train)
+        go.addWidget(self.whose)
         go.addWidget(self.run_button, 0, QtCore.Qt.AlignmentFlag.AlignLeft)
         go.addWidget(self.state)
         go.addStretch(1)
@@ -178,13 +236,48 @@ class CompareWindow(QtWidgets.QDialog):
         layout.addLayout(top, 2)
         layout.addWidget(area, 3)
         self.resize(1100, 820)
+        self._show_grouping()
         if sheet is not None:
-            self.add_pipeline(sheet.copy(), "this sheet")
+            self.add_sheet(sheet, "this sheet")
         for path in str(setting("compare/recordings", "") or "").split("\n"):
             if path and Path(path).is_file():
                 self._add_recording(path)
 
     # ---------------- pipelines ----------------
+
+    def add_sheet(self, sheet, origin):
+        """A copy of an open sheet's pipeline, which `follow_sheets` keeps up with the sheet."""
+        graph = sheet.copy()
+        if not self.add_pipeline(graph, origin):
+            return False
+        self._sheets[id(graph)] = (sheet, _computed(sheet))
+        return True
+
+    def follow_sheets(self, sheet, tabs):
+        """Opened again, with `sheet` in front and `tabs` beside it: pipelines edited on their sheet since are
+        read anew, and the one in front is added unless it is listed or was taken out."""
+        self.tabs = list(tabs)
+        changed = False
+        for row, (graph, origin) in enumerate(self.graphs):
+            source, read = self._sheets.get(id(graph), (None, None))
+            if source is None or not self._comparable(source) or _computed(source) == read:
+                continue
+            fresh = source.copy()
+            taken = {g.name for g, _ in self.graphs if g is not graph}
+            base, n = fresh.name, 2
+            while fresh.name in taken:
+                fresh.name = "{} ({})".format(base, n)
+                n += 1
+            self.graphs[row] = (fresh, origin)
+            del self._sheets[id(graph)]
+            self._sheets[id(fresh)] = (source, _computed(source))
+            self.pipelines.item(row).setText("{}   ·   {}".format(fresh.name, origin))
+            changed = True
+        listed = [source for source, _ in self._sheets.values()]
+        if sheet is not None and not any(sheet is s for s in listed + self._left_out):
+            changed = self.add_sheet(sheet, "sheet") or changed
+        if changed:
+            self._list_changed()
 
     def add_pipeline(self, graph, origin):
         names = {g.name for g, _ in self.graphs}
@@ -206,10 +299,22 @@ class CompareWindow(QtWidgets.QDialog):
 
     def add_open_tabs(self):
         """Every other tab's pipeline that can be compared; those that cannot are left out quietly."""
-        added = [g.name for g in self.tabs if self._comparable(g) and self.add_pipeline(g.copy(), "tab")]
+        added = [g.name for g in self.tabs if self._comparable(g) and self.add_sheet(g, "tab")]
         self.state.setText("Added {} tab{}".format(len(added), "s" if len(added) != 1 else "") if added else
                            "No other tab has a Recording and a Cross-validate block")
         return added
+
+    def add_cleaning(self, titles=None, mains=60):
+        """Cleaning methods of the library, each followed by the same classifier (`literature.judged`). File
+        settings, events and trial window are those of the pipeline selected, else of the first listed."""
+        row = self.pipelines.currentRow()
+        like = self.graphs[row if row >= 0 else 0][0] if self.graphs else None
+        for title in titles or (literature.NO_CLEANING, *literature.CLEANING):
+            self.add_pipeline(literature.judged(title, like, float(mains)), "cleaning")
+        self.state.setText("Every cleaning method ends in the same 8-30 Hz band, CSP and LDA, on {}. Methods that "
+                           "leave trials out are judged on those they keep: the report has the numbers.".format(
+                               "the events and window of '{}'".format(like.name) if like is not None else
+                               "Cho et al. (2017)'s window: put your own pipeline in the list first to use its events"))
 
     @staticmethod
     def _comparable(graph):
@@ -235,7 +340,10 @@ class CompareWindow(QtWidgets.QDialog):
         row = self.pipelines.currentRow()
         if row >= 0:
             self.pipelines.takeItem(row)
-            del self.graphs[row]
+            graph, _ = self.graphs.pop(row)
+            source, _ = self._sheets.pop(id(graph), (None, None))
+            if source is not None:
+                self._left_out.append(source)
             self._list_changed()
 
     def _list_changed(self):
@@ -283,6 +391,18 @@ class CompareWindow(QtWidgets.QDialog):
             self.recordings.takeItem(self.recordings.row(item))
         self._remember()
 
+    def _show_grouping(self, *_):
+        """Under step 3: whose each recording is, and which are trained on - to check before a long run."""
+        evaluation = self.evaluation.currentData()
+        self.train.setVisible(evaluation == batch.LATER)
+        asked = self.paths(), evaluation, self.train.value()
+        named, counted = batch.grouping(*asked).split("\n"), batch.grouping(*asked, counted=True).split("\n")
+        # names long enough to push the results off the window are counted here and listed when pointed at
+        lines = named if sum(map(len, named[:6])) <= NAMES_SHOWN else counted
+        self.whose.setVisible(bool(lines[0]))
+        self.whose.setText(_first(lines, 6))
+        self.whose.setToolTip(_first(named, 12) + "\n\n" + WHOSE)
+
     def _remember(self):
         user_settings().setValue("compare/recordings", "\n".join(self.paths()))
 
@@ -292,7 +412,8 @@ class CompareWindow(QtWidgets.QDialog):
         if not self.graphs or not self.paths():
             self.state.setText("Add at least one pipeline and one recording")
             return False
-        self.job = CompareJob([g.copy() for g, _ in self.graphs], self.paths(), self.evaluation.currentData())
+        self.job = CompareJob([g.copy() for g, _ in self.graphs], self.paths(), self.evaluation.currentData(),
+                              self.train.value())
         self.job.signals.progress.connect(self.state.setText)
         self.job.signals.done.connect(self._done)
         put(self.run_button, "square", "Stop", primary=True)      # the same button stops it
@@ -368,12 +489,14 @@ class CompareWindow(QtWidgets.QDialog):
         self.pairs.toggled.connect(lambda _on: self.show_measure(self.measure.currentData()))
         paired = result.paired_holm()
         if paired:
-            label = QtWidgets.QLabel("Paired, per recording, on accuracy: mean difference and Wilcoxon signed-rank "
-                                     "p; Holm: adjusted for testing every pair")
+            unit = "person (the mean of their recordings)" if result.people else "recording"
+            label = QtWidgets.QLabel("Paired, per {}, on accuracy: mean difference and Wilcoxon signed-rank "
+                                     "p; Holm: adjusted for testing every pair".format(unit))
             label.setStyleSheet(muted())
             self.results_column.addWidget(label)
             shown = lambda v: "{:.3g}".format(v) if np.isfinite(v) else "-"
-            self.results_column.addWidget(_table(("A", "B", "A - B", "p", "p (Holm)", "Recordings"),
+            self.results_column.addWidget(_table(("A", "B", "A - B", "p", "p (Holm)",
+                                                  "People" if result.people else "Recordings"),
                                                  [(a, b, "{:+.1%}".format(d), shown(p), shown(q), n)
                                                   for a, b, d, p, q, n in paired]))
         for (subject, pipeline), message in result.errors.items():
@@ -464,6 +587,17 @@ class CompareWindow(QtWidgets.QDialog):
                 saved = comparison_report(self.result).save(path)
             recent.remember(recent.REPORTS, saved[0] if isinstance(saved, list) else saved, name="Comparison")
             self.state.setText(saved_text(saved))
+        return path
+
+    def report_to_obsidian(self):
+        """The comparison's report as a new note in the connected Obsidian vault; its path, or None."""
+        def build():
+            with busy():
+                return comparison_report(self.result)
+        path, said = obsidian.send(build, self.window())
+        if path is not None:
+            recent.remember(recent.REPORTS, path, name="Comparison")
+        self.state.setText(said)
         return path
 
     def closeEvent(self, event):

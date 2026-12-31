@@ -16,9 +16,10 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 from ...core import epochs as ep
 from ...core.spectral import POWER_DENSITY
 from ...pipeline import graph as g, learn
-from ...pipeline.data import Contrast, Epochs, Features, IcaResult, Spectrum, left_out_line
+from ...pipeline.data import (Contrast, Epochs, Features, IcaResult, PhaseLocking, Spectrum,
+                              left_out_line)
 from ..plots import CHANNEL_COLORS, MARKER_COLOUR, channel_pen, erd_colormap, tf_scale
-from ..theme import color, muted, paper, plot_background, warning
+from ..theme import color, muted, paper, plot_background, warning, window_events
 from ..widgets import NoScrollComboBox, NoScrollSpinBox
 from ..icons import only, put
 
@@ -43,7 +44,7 @@ def kind_of(value):
     from ...pipeline.learn import Model, Scores
     for cls, kind in ((Recording, g.RAW), (Epochs, g.EPOCHS), (Spectrum, g.SPECTRUM), (Features, g.FEATURES),
                       (Model, g.MODEL), (Scores, g.SCORES), (ep.EpochResult, g.TF), (IcaResult, g.ICA),
-                      (Contrast, g.CONTRAST)):
+                      (Contrast, g.CONTRAST), (PhaseLocking, g.PHASE)):
         if isinstance(value, cls):
             return kind
     return None
@@ -57,7 +58,8 @@ def result_line(value):
         return "{} ch · {:.0f} s · {} events".format(value.n_channels, value.duration, events)
     if kind == g.EPOCHS:
         return " · ".join(t for t in ("{} trials".format(len(value.labels)), left_out_line(value.rejected)
-                                      if value.rejected else "", value.repaired_line()) if t)
+                                      if value.rejected else "", value.repaired_line(),
+                                      "rebuilt: " + ", ".join(value.rebuilt) if value.rebuilt else "") if t)
     if kind == g.SPECTRUM:
         return "{} trials × {} ch".format(*value.power.shape[:2])
     if kind == g.FEATURES:
@@ -73,6 +75,8 @@ def result_line(value):
     if kind == g.CONTRAST:
         return "{} trials · {} of {} with p (Holm) ≤ 0.05".format(value.n_trials, len(value.significant()),
                                                                   len(value.rows))
+    if kind == g.PHASE:
+        return "{} channels · {}".format(len(value.names), ", ".join(value.maps))
     return ""
 
 
@@ -81,7 +85,7 @@ def preview(value, large=False):
     kind = kind_of(value)
     builder = {g.RAW: RawPreview, g.EPOCHS: EpochsPreview, g.SPECTRUM: SpectrumPreview,
                g.FEATURES: FeaturesPreview, g.SCORES: ScoresPreview, g.TF: TFPreview,
-               g.ICA: IcaPreview, g.CONTRAST: ContrastPreview}.get(kind)
+               g.ICA: IcaPreview, g.CONTRAST: ContrastPreview, g.PHASE: PhasePreview}.get(kind)
     if builder is not None:
         return builder(value, large).with_tools()
     if kind == g.MODEL:
@@ -508,8 +512,12 @@ class RawPreview(_Preview):
             # what the program did on its own while reading: in view, and in the report's Data handling
             self.add_note("How it was read:\n" + "\n".join("· " + line for line in reading))
         cleaning = getattr(recording, "cleaning", [])
+        checks = [line for line in cleaning if line.startswith("Check ")]       # what the user should look at
+        cleaning = [line for line in cleaning if line not in checks]
         if cleaning:
             self.add_note("Cleaned by rule:\n" + "\n".join("· " + line for line in cleaning), quiet=False)
+        if checks:
+            self.add_note("\n".join(checks), quiet=False).setStyleSheet(warning())
         if recording.events is None or not len(recording.events):
             # said here, where it begins, not only when Epochs stops on it
             self.add_note("No events in this file. Trials can still be cut: in Epochs, 'Without markers: every' "
@@ -1425,6 +1433,7 @@ class ScoresPreview(_Preview):
         plot.setLabel("bottom", "False positive rate ({} called {})".format(scores.classes[0], scores.classes[1]))
         plot.setLabel("left", "True positive rate")
         plot.setAspectLocked(True)
+        plot.plot([0, 1], [0, 1], pen=pg.mkPen(color("dim"), width=1, style=QtCore.Qt.PenStyle.DashLine))
         plot.plot(fpr, tpr, pen=pg.mkPen(color("ink"), width=1), stepMode=None)
         plot.setXRange(0, 1, padding=0.02)
         plot.setYRange(0, 1, padding=0.02)
@@ -1625,7 +1634,7 @@ class TFPreview(_Preview):
                             return written
                         copy.trial.setCurrentIndex(k)
                         copy.say_choices()
-                        QtWidgets.QApplication.processEvents()
+                        window_events()
                         # ids are numbers or text (from Select trials): padded when numbers, so files sort in order
                         trial_id = str(ids[k - 1]) if k else ""
                         name = "average" if k == 0 else "trial" + (
@@ -2052,6 +2061,45 @@ class TFPreview(_Preview):
         return text
 
 
+class PhasePreview(_Preview):
+    """Phase locking over time and frequency, one map per condition, all on one scale from 0."""
+
+    def __init__(self, result, large=False):
+        super().__init__(result, large)
+        self.channel = self.channel_box(result.names, self.draw)
+        self.images = {}
+        for condition in result.maps:
+            plot = small_plot(200, large)
+            plot.setTitle("{} (n = {})".format(condition, result.counts[condition]))
+            plot.setLabel("bottom", "Time from event (s)")
+            plot.setLabel("left", "Frequency (Hz)")
+            image = pg.ImageItem()
+            plot.addItem(image)
+            bar = pg.ColorBarItem(colorMap=pg.colormap.get("viridis"), values=(0, 1), interactive=False, width=14,
+                                  label="ITPC")
+            bar.setImageItem(image, insert_in=plot.getPlotItem())
+            plot.addItem(pg.InfiniteLine(0, angle=90, pen=pg.mkPen(**WINDOW_PEN)))
+            self.images[condition] = (image, bar)
+            self.column.addWidget(plot)
+        self.add_note("1: every trial at the same point of its cycle; 0: at any. Random phases stay below {} at one "
+                      "time and frequency in 95 of 100 cases, and a whole map holds many: a real response is a patch "
+                      "well above that.".format(", ".join("{:.2f} ({})".format(result.by_chance(c), c)
+                                                          for c in result.maps)))
+        self.draw()
+
+    def draw(self):
+        result, row = self.value, self.channel.currentIndex()
+        top = max(max(float(values[row].max()) for values in result.maps.values()), 1e-6)
+        times, freqs = result.times, result.freqs
+        step = float(np.median(np.diff(times))) if times.size > 1 else 1.0
+        rise = float(np.median(np.diff(freqs))) if freqs.size > 1 else 1.0
+        for condition, (image, bar) in self.images.items():
+            image.setImage(result.maps[condition][row].T, autoLevels=False)
+            image.setRect(QtCore.QRectF(times[0] - step / 2, freqs[0] - rise / 2, step * times.size,
+                                        rise * freqs.size))
+            bar.setLevels((0, top))
+
+
 class ContrastPreview(_Preview):
     """Two windows compared: how much each band's power differs, channel by channel, and how sure that is."""
 
@@ -2198,8 +2246,18 @@ class IcaPreview(_Preview):
             " - {} matched {}".format(", ".join(str(c) for c in ica.found), ", ".join(ica.eog_channels))
             if ica.found and not ica.reasons else ""), quiet=False)
         if ica.reasons:
-            self.add_note("Unlike the other components:\n" + "\n".join(
+            self.add_note(("By MARA:\n" if ica.artifact.size else "Unlike the other components:\n") + "\n".join(
                 "· {}: {}".format(c, ", ".join(why)) for c, why in ica.reasons.items()), quiet=False)
+        if ica.artifact.size:
+            plot = small_plot(150, large)
+            plot.setLabel("bottom", "Component")
+            plot.setLabel("left", "P(artifact)")
+            x = np.arange(ica.artifact.size)
+            plot.addItem(pg.BarGraphItem(x=x, height=ica.artifact, width=0.7, brushes=[
+                "#e0556a" if c in ica.excluded else color("dim") for c in x]))
+            plot.setYRange(0, 1)
+            self.column.addWidget(plot)
+            self.add_note("Red: removed. How likely MARA finds each component to be an artifact.")
         if ica.eog_scores.size:
             plot = small_plot(150, large)
             plot.setLabel("bottom", "Component")

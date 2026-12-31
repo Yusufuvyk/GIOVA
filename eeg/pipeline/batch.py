@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import csv
 from itertools import combinations
 from pathlib import Path
+import re
 
 import numpy as np
 from scipy.stats import wilcoxon
@@ -80,7 +81,54 @@ def shown(value, measure):
 
 #: Bytes of trials a leave-one-out run may hold at once; above it, the pipeline must reduce them first.
 MEMORY_LIMIT = 3e9
-WITHIN, ACROSS = "within", "across"
+#: How pipelines are judged: inside each recording; trained on the other recordings; on the other people's; on
+#: each person's first recordings and tested on that person's later ones
+WITHIN, ACROSS, PEOPLE, LATER = "within", "across", "people", "later"
+#: The end of a file's name that says which of a person's recordings it is: _run-2, _session3, R04, a date and time
+_WHICH = re.compile(r"(?:[\s_.-]*(?:(?:ses|session|run|block|day|rec|recording|part|acq|task|trial)[\s_-]*[a-z0-9]*|"
+                    r"(?<=\d)r\d+|\d{4}-?\d{2}-?\d{2}(?:[t\s_-]*\d{2}[-_h]?\d{2}(?:[-_m]?\d{2})?)?|eeg|raw))+$",
+                    re.IGNORECASE)
+
+
+def person_of(path):
+    """Whose recording a file is, from its name: BIDS' sub-<name> in the file or its folders; else the file's name
+    without what says which recording it is (_run-2, _session3, a date); else its folder's name."""
+    path = Path(path)
+    for part in (path.name, *reversed(path.parent.parts)):
+        found = re.search(r"(?:^|[_\s])(sub-[A-Za-z0-9]+)", part)
+        if found:
+            return found[1]
+    return _WHICH.sub("", path.stem).strip(" _-.") or path.parent.name or path.stem
+
+
+def _in_order(path):
+    """Names as people count: run-2 before run-10."""
+    return [(int(p), "") if p.isdigit() else (-1, p.lower()) for p in re.split(r"(\d+)", str(path)) if p]
+
+
+def first_and_later(paths, train):
+    """{person: (numbers of the recordings trained on, of those tested)}, each person's in the order of their names."""
+    people = {}
+    for k in sorted(range(len(paths)), key=lambda k: _in_order(paths[k])):
+        people.setdefault(person_of(paths[k]), []).append(k)
+    return {person: (rows[:train], rows[train:]) for person, rows in people.items()}
+
+
+def grouping(paths, evaluation, train=2, counted=False):
+    """Which files are whose, and what is done with them: one line per person, for the window; how many
+    instead of which when `counted`. "" when the evaluation does not ask."""
+    if evaluation not in (PEOPLE, LATER) or not paths:
+        return ""
+    names, lines = recording_names(paths), []
+    for person, (first, later) in first_and_later(paths, train if evaluation == LATER else len(paths)).items():
+        said = lambda rows: str(len(rows)) if counted else ", ".join(names[k] for k in rows)
+        if evaluation == PEOPLE:
+            lines.append("{}: {}".format(person, said(first)))
+        elif later:
+            lines.append("{}: trained on {}; tested on {}".format(person, said(first), said(later)))
+        else:
+            lines.append("{}: {} — too few to test".format(person, said(first)))
+    return "\n".join(lines)
 
 
 @dataclass
@@ -104,6 +152,12 @@ class Comparison:
     reading: dict = field(default_factory=dict)
     #: (recording, pipeline name) -> (trials used, trials left out, why): pipeline.provenance.trial_counts
     trials: dict = field(default_factory=dict)
+    #: (recording, pipeline name) -> what cleaning did to it: pipeline.provenance.before_after
+    cleaning: dict = field(default_factory=dict)
+    #: recording -> whose it is, under PEOPLE and LATER: the paired tests then count people, not files
+    people: dict = field(default_factory=dict)
+    #: LATER: how many of each person's recordings the model was trained on
+    trained_on: int = 0
 
     def column_name(self, column):
         name, node = column
@@ -150,14 +204,17 @@ class Comparison:
         return rows
 
     def paired(self):
-        """Every pair of columns: (a, b, mean difference a - b, Wilcoxon p, subjects in both)."""
+        """Every pair of columns: (a, b, mean difference a - b, Wilcoxon p, recordings - or people - in both)."""
         out = []
+        whose = np.array([self.people.get(s, s) for s in self.subjects])
         for i, j in combinations(range(len(self.columns)), 2):
             both = np.isfinite(self.accuracy[:, i]) & np.isfinite(self.accuracy[:, j])
             diff = self.accuracy[both, i] - self.accuracy[both, j]
-            p = float(wilcoxon(diff).pvalue) if both.sum() >= 6 and np.any(diff != 0) else np.nan
+            if self.people:         # several recordings of one person are not several people: their mean stands
+                diff = np.array([diff[whose[both] == p].mean() for p in dict.fromkeys(whose[both])])
+            p = float(wilcoxon(diff).pvalue) if diff.size >= 6 and np.any(diff != 0) else np.nan
             out.append((self.column_name(self.columns[i]), self.column_name(self.columns[j]),
-                        float(diff.mean()) if diff.size else np.nan, p, int(both.sum())))
+                        float(diff.mean()) if diff.size else np.nan, p, int(diff.size)))
         return out
 
     def paired_holm(self):
@@ -222,7 +279,7 @@ def compare(graphs, paths, progress=None, stop=None):
             result.subjects, result.accuracy, result.auc = result.subjects[keep], accuracy[keep], auc[keep]
             break
         cache = {}
-        for graph, source in zip(graphs, sources):
+        for k, (graph, source) in enumerate(zip(graphs, sources)):
             def report(node, message, _graph=graph, _i=i):
                 if progress:
                     progress("{} ({}/{}) · {} · {}".format(path.name, _i + 1, len(paths), _graph.name, message))
@@ -232,6 +289,7 @@ def compare(graphs, paths, progress=None, stop=None):
                 result.errors[(label, graph.name)] = str(exc)
                 # what did run is still said: how the file was read, which trials went before it stopped
                 _remember_handling(result, label, graph, _finished(graph, source, path, cache))
+                _forget(cache, graphs[k + 1:], sources[k + 1:], path)
                 continue
             _remember_handling(result, label, graph, outputs)
             for node in score_nodes(graph):
@@ -240,7 +298,21 @@ def compare(graphs, paths, progress=None, stop=None):
                 result.scores[(label, columns[j])] = scores
                 accuracy[i, j] = scores.accuracy
                 auc[i, j] = scores.auc
+            del outputs
+            _forget(cache, graphs[k + 1:], sources[k + 1:], path)
     return result
+
+
+def _forget(cache, graphs, sources, path):
+    # Let go of what none of the pipelines still to come reads: every cleaning step of a long recording is a copy
+    # of it, and five cleaning methods would not fit in memory together.
+    shared = set()
+    for graph, source in zip(graphs, sources):
+        copy = graph.copy()
+        copy.set(source, path=str(path))
+        shared |= set(Runner(copy, cache).current_keys().values())
+    for key in [k for k in cache if k not in shared]:
+        del cache[key]
 
 
 def _finished(graph, source, path, cache):
@@ -256,6 +328,9 @@ def _remember_handling(result, label, graph, outputs):
     counts = provenance.trial_counts(graph, outputs)
     if counts is not None:
         result.trials[(label, graph.name)] = counts
+    cleaned = provenance.before_after(graph, outputs)
+    if cleaned:
+        result.cleaning[(label, graph.name)] = cleaned
     if label not in result.reading:
         notes = provenance.reading(graph, outputs)
         if notes:
@@ -270,8 +345,11 @@ def _cv_feeds(graph, node):
     return feeds["data"].source, feeds["data"].output, feeds["model"].source, feeds["model"].output
 
 
-def across(graphs, paths, progress=None, stop=None, limit=MEMORY_LIMIT):
+def across(graphs, paths, progress=None, stop=None, limit=MEMORY_LIMIT, evaluation=ACROSS, train=2):
     """Leave one recording out, for every pipeline: trained on the others, tested on each.
+
+    evaluation PEOPLE: trained on the recordings of the other people only; LATER: trained on each person's first
+    `train` recordings, tested on each later one (`person_of`, `first_and_later`).
 
     Each recording is run up to what its Cross-validate block would receive - the trials or
     features and the model - and those are kept (as 32-bit floats) until every recording is in.
@@ -289,10 +367,30 @@ def across(graphs, paths, progress=None, stop=None, limit=MEMORY_LIMIT):
     columns = [(g.name, n) for g in graphs for n in score_nodes(g)]
     if not columns:
         raise ValueError("None of the pipelines has a Cross-validate block")
-    accuracy = np.full((len(paths), len(columns)), np.nan)
     labels = recording_names(paths)
-    result = Comparison(columns, list(labels), accuracy, np.full_like(accuracy, np.nan), evaluation=ACROSS,
-                        graphs=[g.copy() for g in graphs])
+    whose = {label: person_of(path) for label, path in zip(labels, paths)}
+    tested = list(labels)
+    plan = {}
+    if evaluation == PEOPLE and len(set(whose.values())) < 2:
+        raise ValueError("Leaving one person out needs recordings of at least two people; all of these are {}'s. "
+                         "sub-<name> in a file's or folder's name says whose it is".format(whose[labels[0]]))
+    if evaluation == LATER:
+        if train < 1:
+            raise ValueError("At least one recording to train on")
+        plan = {person: ([labels[k] for k in first], [labels[k] for k in later])
+                for person, (first, later) in first_and_later(paths, train).items()}
+        tested = [name for _, later in plan.values() for name in later]
+        if not tested:
+            raise ValueError("Nobody has more than {} recording{}: nothing is left to test. sub-<name> in a file's or "
+                             "folder's name says whose it is".format(train, "s" if train > 1 else ""))
+        # people with nothing to test are not read at all
+        used = {name for first, later in plan.values() if later for name in first + later}
+        paths, labels = zip(*[(p, n) for p, n in zip(paths, labels) if n in used])
+    accuracy = np.full((len(tested), len(columns)), np.nan)
+    result = Comparison(columns, tested, accuracy, np.full_like(accuracy, np.nan), evaluation=evaluation,
+                        graphs=[g.copy() for g in graphs],
+                        people=whose if evaluation in (PEOPLE, LATER) else {},
+                        trained_on=train if evaluation == LATER else 0)
     for graph in graphs:
         source = source_node(graph)
         for node in score_nodes(graph):
@@ -300,7 +398,7 @@ def across(graphs, paths, progress=None, stop=None, limit=MEMORY_LIMIT):
             params = graph.params(node)
             wanted = [c.strip() for c in (params["conditions"] if isinstance(params["conditions"], list)
                                           else str(params["conditions"]).split(",")) if c.strip()]
-            groups, held, model, reference = [], 0, None, None
+            groups, held, model, references = [], 0, None, {}
             for i, (path, label) in enumerate(zip(paths, labels)):
                 if stop is not None and stop():
                     break
@@ -317,7 +415,8 @@ def across(graphs, paths, progress=None, stop=None, limit=MEMORY_LIMIT):
                 value, model = out[data_node][data_port], out[model_node][model_port]
                 values = value.data if isinstance(value, Epochs) else value.values
                 schema = _schema(value)
-                reference = reference or schema
+                # under LATER nothing is learned from other people, whose amplifier may differ
+                reference = references.setdefault(whose[label] if evaluation == LATER else None, schema)
                 try:
                     values = _aligned(values, schema, reference)
                 except ValueError as exc:
@@ -335,13 +434,38 @@ def across(graphs, paths, progress=None, stop=None, limit=MEMORY_LIMIT):
             if model is None or len(groups) < 2:
                 continue
             j = columns.index((graph.name, node))
-            for (name, *_), scores in zip(groups, learn.leave_one_out(
-                    groups, model, params["seed"], progress, stop)):
-                i = result.subjects.index(name)
-                result.scores[(name, columns[j])] = scores
-                accuracy[i, j] = scores.accuracy
-                result.auc[i, j] = scores.auc
+            for part, tests, scheme in _rounds(groups, evaluation, whose, plan, result, graph.name):
+                for (k, _), scores in zip(tests, learn.leave_one_out(part, model, params["seed"], progress, stop,
+                                                                     tests, scheme)):
+                    name = part[k][0]
+                    i = result.subjects.index(name)
+                    result.scores[(name, columns[j])] = scores
+                    accuracy[i, j] = scores.accuracy
+                    result.auc[i, j] = scores.auc
     return result
+
+
+def _rounds(groups, evaluation, whose, plan, result, pipeline):
+    """[(groups, [(the one tested, those trained on)], scheme)]: what learn.leave_one_out is asked for."""
+    from . import learn
+    everyone = range(len(groups))
+    if evaluation == ACROSS:
+        return [(groups, [(k, [j for j in everyone if j != k]) for k in everyone], learn.ACROSS)]
+    if evaluation == PEOPLE:
+        person = [whose[g[0]] for g in groups]
+        tests = [(k, [j for j in everyone if person[j] != person[k]]) for k in everyone]
+        return [(groups, [t for t in tests if t[1]], learn.PEOPLE)]
+    rounds, there = [], {g[0]: g for g in groups}
+    for person, (first, later) in plan.items():
+        gone = [n for n in first if n not in there]
+        later = [n for n in later if n in there]
+        if gone:                    # trained on fewer than was asked would be another result under the same name
+            for name in later:
+                result.errors[(name, pipeline)] = "not tested: {} could not be trained on".format(", ".join(gone))
+        elif later:
+            rounds.append(([there[n] for n in first + later],
+                           [(len(first) + k, list(range(len(first)))) for k in range(len(later))], learn.LATER))
+    return rounds
 
 
 def _schema(value):

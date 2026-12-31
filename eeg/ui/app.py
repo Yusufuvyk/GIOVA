@@ -1,4 +1,4 @@
-"""The main window: Home, and the modes - live Monitor, Workbench (quick analysis included), Games.
+"""The main window: Home, and the modes - live Monitor, Workbench (quick analysis included), Curator, Games, Anitta.
 
 A mode's page is built the first time it is opened, and its module imported
 then too: someone who only analyses never loads the live monitor, and the
@@ -15,18 +15,24 @@ from . import recent
 from .home import HomePage, QUICK, TITLES, start_in_last_mode
 
 #: The pages, in their tab order. Home is built at once; the others when first opened.
-PAGES = ("Home", "Monitor", "Workbench", "Games")
+PAGES = ("Home", "Monitor", "Workbench", "Curator", "Games", "Anitta")
 #: Modes earlier versions had, and the page they open now: a quick analysis is made on the Workbench.
 RETIRED = {"Analysis": "Workbench"}
 #: Shortcut of each mode; Quick analysis is a task on the Workbench.
-SHORTCUTS = {"Home": "Ctrl+0", "Monitor": "Ctrl+1", "Workbench": "Ctrl+2", QUICK: "Ctrl+3", "Games": "Ctrl+4"}
+SHORTCUTS = {"Home": "Ctrl+0", "Monitor": "Ctrl+1", "Workbench": "Ctrl+2", QUICK: "Ctrl+3", "Games": "Ctrl+4",
+             "Curator": "Ctrl+5", "Anitta": "Ctrl+6"}
+#: Anitta beside the page in view, opened and closed
+BESIDE = "Ctrl+J"
+#: Not opened by the next start: her model takes the graphics card, and that is asked for with a click.
+NOT_LAST = ("Anitta",)
 #: The rail's modes and side panels, top to bottom, with their icons.
-MODE_ICONS = (("Home", "house"), ("Monitor", "activity"), ("Workbench", "workflow"), ("Games", "gamepad-2"))
+MODE_ICONS = (("Home", "house"), ("Monitor", "activity"), ("Workbench", "workflow"),
+              ("Curator", "archive"), ("Games", "gamepad-2"), ("Anitta", "message-circle"))
 PANEL_ICONS = (("Projects", "folder"), ("Blocks", "blocks"), ("Library", "library"))
 #: The side panels each mode offers, and the one open the first time; Home is the choice alone.
 PANELS = {"Home": (), "Monitor": ("Projects",), "Workbench": ("Projects", "Blocks", "Library"),
-          "Games": ("Projects",)}
-FIRST_PANEL = {"Monitor": "Projects", "Workbench": "Blocks", "Games": ""}
+          "Curator": ("Projects",), "Games": ("Projects",), "Anitta": ("Projects",)}
+FIRST_PANEL = {"Monitor": "Projects", "Workbench": "Blocks"}
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -43,6 +49,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._pages = {}
         self._views_restored = False
+        self.curator_problem = ""           # why its page could not be loaded: it is left out then
         self.home = HomePage()
         self.home.chosen.connect(self.open_mode)
         self.home.task.connect(self.run_task)
@@ -58,14 +65,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.brand = mark()
         self.rail = IconRail([(name, shape, TITLES.get(name, name), SHORTCUTS.get(name, "Ctrl+0"))
                               for name, shape in MODE_ICONS],
-                             [(name, shape, name, "") for name, shape in PANEL_ICONS], mark=self.brand)
+                             [(name, shape, name, "") for name, shape in PANEL_ICONS], mark=self.brand,
+                             beside=BESIDE)
         self.rail.mode_chosen.connect(self.open_mode)
         self.rail.panel_chosen.connect(self.toggle_panel)
         self.rail.help_clicked.connect(lambda: self.open_help())
         self.rail.settings_clicked.connect(lambda: self.open_settings())
         self.help_button, self.settings_button = self.rail.help_button, self.rail.settings_button
         self.mode_actions = {}
-        for name in ("Monitor", "Workbench", QUICK, "Games"):
+        for name in ("Monitor", "Workbench", QUICK, "Games", "Curator", "Anitta"):
             action = QtGui.QAction(TITLES[name], self)
             action.triggered.connect((lambda: self.run_task("analyse")) if name == QUICK
                                      else (lambda _checked=False, n=name: self.open_mode(n)))
@@ -93,6 +101,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.shell = ResizableSide("window/side", user_settings())
         self.shell.add_side(self.side, "panel", 250, minimum=190, maximum=520)
         self.shell.add_main(self.tabs)
+        # Anitta on the other side, beside whatever page is open; only the button, its shortcut or her page opens it
+        from .anitta.places import Places
+        self.anitta = Places(self)
+        self.shell.add_side(self.anitta.panel, "anitta", 440, minimum=340, maximum=900)
+        self.anitta.panel_opened.connect(self.rail.beside_button.setChecked)
+        self.rail.beside_clicked.connect(self.anitta.toggle)
+        beside_key = QtGui.QShortcut(QtGui.QKeySequence(BESIDE), self)
+        beside_key.setContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
+        beside_key.activated.connect(self.anitta.toggle)
         central = QtWidgets.QWidget()
         row = QtWidgets.QHBoxLayout(central)
         row.setContentsMargins(0, 0, 0, 0)
@@ -128,7 +145,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._page_shown(0)
         last = str(setting("ui/last_mode", "") or "")
         last = RETIRED.get(last, last)            # a mode of an earlier version: where it is now
-        if start_in_last_mode() and last in PAGES[1:] and self._mode_available(last):
+        if start_in_last_mode() and last in PAGES[1:] and last not in NOT_LAST and self._mode_available(last):
             self.open_mode(last)
 
     # ---------------- modes and pages ----------------
@@ -147,9 +164,16 @@ class MainWindow(QtWidgets.QMainWindow):
         elif name == "Games":
             from .games_page import GamesPage
             page = GamesPage(self.monitor)
+        elif name == "Curator":
+            from .curator_page import CuratorPage
+            page = CuratorPage()
+            page.open_recording.connect(lambda path: self.open_recording(path))
+        elif name == "Anitta":
+            page = self.anitta.main
         else:
             raise KeyError(name)
-        page.status_changed.connect(self.status.showMessage)
+        if hasattr(page, "status_changed"):
+            page.status_changed.connect(self.status.showMessage)
         return page
 
     def page(self, name):
@@ -188,7 +212,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_mode(self, name):
         """Show a mode (or Home), building its page the first time."""
-        page = self.page(name)
+        try:
+            page = self.page(name)
+        except ImportError as exc:
+            if name != "Curator":
+                raise
+            self.curator_problem = str(exc)
+            self._show_optional_pages()
+            self.status.showMessage("Curator cannot be opened: {}".format(exc), 8000)
+            return self.tabs.currentWidget()
         self.tabs.setCurrentWidget(page)
         return page
 
@@ -226,10 +258,13 @@ class MainWindow(QtWidgets.QMainWindow):
         name = PAGES[index]
         if name != "Home":
             self.page(name)
-            from .preferences import user_settings
-            user_settings().setValue("ui/last_mode", name)
+            if name not in NOT_LAST:
+                from .preferences import user_settings
+                user_settings().setValue("ui/last_mode", name)
         self.rail.set_mode(name)
         self._show_panel(self.open_panel(name))
+        self.anitta.mode_shown(name)
+        self.rail.beside_button.setVisible(name != "Anitta")
 
     # ---------------- the side panel ----------------
 
@@ -264,6 +299,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _mode_available(self, name):
         from .preferences import setting
+        if name == "Curator":
+            from importlib.util import find_spec
+            return not self.curator_problem and find_spec("eeg.ui.curator_page") is not None
         return name != "Games" or bool(setting('ui/show_games'))
 
     # ---------------- projects ----------------
@@ -300,6 +338,7 @@ class MainWindow(QtWidgets.QMainWindow):
         from ..core.projects import display_name
         from .preferences import data_dir
         self.project_label.setText("Project: {}  ".format(display_name(data_dir())))
+        self.anitta.project_changed()
 
     def _active_project_changed(self, _folder=None):
         """New recordings go elsewhere now: every place that names the folder follows."""
@@ -319,6 +358,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.settings_dialog is None:
             from .settings_dialog import (AdvancedSettings, FileSettings, GraphSettings,
                                           InterfaceSettings, RecordingSettings, SettingsDialog)
+            from .obsidian import ObsidianSettings
+            self.obsidian_settings = ObsidianSettings()
             self.interface_settings = InterfaceSettings(on_games=self._show_optional_pages)
             self.graph_settings = GraphSettings(on_change=self._graph_units_changed)
             self.file_settings = FileSettings()
@@ -331,9 +372,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("Graphs", self.graph_settings),
                 ("Monitor", self.monitor.settings_page()),
                 ("Files", self.file_settings),
+                ("Obsidian", self.obsidian_settings),
                 ("OpenBCI boards", self.monitor.board_settings_page()),
                 ("Advanced", AdvancedSettings(on_reset=self._settings_reset)),
             ])
+        self.obsidian_settings.reload()              # Connect Obsidian, beside a Report button, sets the same
         # the pages that apply where it is opened; a page asked for by name is shown whatever the mode
         self.settings_dialog.open_at(page if isinstance(page, str) else None, self.current_mode())
         return self.settings_dialog
@@ -355,6 +398,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mode_actions["Games"].setVisible(shown)
         self.rail.set_mode_shown("Games", shown)
         self.home.show_games(shown)
+        curator = self._mode_available("Curator")
+        self.tabs.setTabVisible(PAGES.index("Curator"), curator)
+        self.mode_actions["Curator"].setVisible(curator)
+        self.rail.set_mode_shown("Curator", curator)
+        self.home.show_card("Curator", curator)
 
     def _folder_chosen_in_settings(self):
         self.projects.refresh()
@@ -400,6 +448,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.monitor.view_tabs.restore()
 
     def closeEvent(self, event):
+        # Curator may have something unsaved or running: nothing else is taken down before it agrees
+        curator = self.built("Curator")
+        if curator is not None and not curator.closing():
+            event.ignore()
+            return
         # Popped-out views come back first, so nothing outlives the main window;
         # which ones were out is remembered for next time. Pages never opened have nothing to save.
         monitor = self.built("Monitor")
@@ -414,6 +467,7 @@ class MainWindow(QtWidgets.QMainWindow):
             monitor.stop()
         if self.built("Workbench") is not None:
             self.workbench.shutdown()            # runs stopped, sheets in windows back as tabs, tabs remembered
+        self.anitta.close()
         event.accept()
 
 

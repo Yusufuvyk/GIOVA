@@ -165,6 +165,20 @@ def show_features(features):
     return _shown(figure)
 
 
+def show_phase(result, channel=0):
+    """One channel's phase locking (ITPC) per condition, 0 to 1."""
+    import matplotlib.pyplot as plt
+    figure, axes = plt.subplots(1, len(result.maps), figsize=(5 * len(result.maps), 3.6), squeeze=False)
+    top = max(float(values[channel].max()) for values in result.maps.values())
+    for axis, (condition, values) in zip(axes[0], result.maps.items()):
+        image = axis.pcolormesh(result.times, result.freqs, values[channel], shading="nearest", cmap="viridis",
+                                vmin=0, vmax=top)
+        axis.set(xlabel="Time from event (s)", ylabel="Frequency (Hz)",
+                 title="{} · {} (n = {})".format(result.names[channel], condition, result.counts[condition]))
+        figure.colorbar(image, ax=axis, label="ITPC")
+    return _shown(figure)
+
+
 def show_tf(result, channel=0, kind="erd"):
     """One channel's time-frequency map per condition: "erd", "power" (dB) or "amplitude" (µV)."""
     import matplotlib.pyplot as plt

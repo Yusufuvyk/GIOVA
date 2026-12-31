@@ -27,8 +27,9 @@ from ...pipeline import Graph, PipelineError, REGISTRY, Runner, block
 from ...pipeline.graph import Stopped
 from ...pipeline import blocks as pb
 from ...pipeline import templates
-from .. import recent
+from .. import obsidian, recent
 from ..jobs import activity
+from ..obsidian import report_menu
 from ..preferences import data_dir, setting, user_settings
 from ..theme import color, muted, soften
 from ..widgets import ElidedLabel, WrapRow, filter_tree, group, search_line
@@ -328,13 +329,16 @@ class WorkbenchPage(QtWidgets.QWidget):
         self.run_all_button.clicked.connect(lambda: self.run_all())
         self.state = ElidedLabel()      # a long message ends in …, whole in its tooltip: the window stays on screen
         self.state.setStyleSheet(muted())
-        compare = QtWidgets.QToolButton()
-        only(compare, "columns-2", "Compare", more="Run this pipeline and others over many recordings, side by side")
-        compare.clicked.connect(lambda: self.open_compare())
+        compare = self.compare_button = QtWidgets.QToolButton()
+        only(compare, "columns-2", "Compare", more="Run this pipeline and others over many recordings, side by side. "
+             "Again: folds it away, with its results kept")
+        compare.setCheckable(True)                # pressed in while Compare is open under the sheet
+        compare.clicked.connect(lambda: self.toggle_compare())
         report = QtWidgets.QToolButton()
         only(report, "file-text", "Report", more="The pipeline, its methods and every result: PDF, Word, web page, "
-             "or only the figures as PNG")
+             "Markdown, or only the figures as PNG. The arrow: a note in Obsidian")
         report.clicked.connect(lambda: self.save_report())
+        report_menu(report, self.save_report, self.report_to_obsidian)
         python = QtWidgets.QToolButton()
         only(python, "code-xml", "Python", more="The pipeline as Python that runs without GIOVA and computes "
                                                 "the same numbers: a zip with a short run.py, or one script")
@@ -349,7 +353,7 @@ class WorkbenchPage(QtWidgets.QWidget):
         bar.add(self.state, stretch=True)
         bar.add(group(compare, report, python))
         self.strip = RunStrip()
-        self.strip.clicked.connect(lambda: self.show_bottom(not self.bottom.isVisible()))
+        self.strip.clicked.connect(lambda: self.show_bottom(self.bottom.isHidden()))
 
         # Under the sheet, folded until the strip is clicked: Results (Compare, compare.py) and the Log of
         # every run. It never opens by itself: a run only names its errors on the strip.
@@ -473,6 +477,7 @@ class WorkbenchPage(QtWidgets.QWidget):
         elif not shown:
             self.bottom.hide()
         self.strip.set_open(shown)
+        self._mark_compare()
         if shown and self.bottom.currentWidget() is self.log:
             self._errors_seen()
         if remember:
@@ -480,8 +485,16 @@ class WorkbenchPage(QtWidgets.QWidget):
 
     def _bottom_tab_changed(self, index):
         user_settings().setValue("workbench/bottom_tab", self.bottom.tabText(index))
+        self._mark_compare()
         if self.bottom.widget(index) is self.log and self.bottom.isVisible():
             self._errors_seen()
+
+    def compare_shown(self):
+        return (getattr(self, "_compare", None) is not None and not self.bottom.isHidden()
+                and self.bottom.currentWidget() is self.results)
+
+    def _mark_compare(self):
+        self.compare_button.setChecked(self.compare_shown())
 
     def _errors_seen(self):
         self.errors_unseen = 0
@@ -941,6 +954,25 @@ class WorkbenchPage(QtWidgets.QWidget):
             self._notice = box
         return sheet
 
+    def open_graph(self, graph, node=None, text=""):
+        """A pipeline made elsewhere (by Anitta) in a new tab, or the tab that has just this one, with `node`
+        selected and `text` said. Not saved yet, and nothing runs."""
+        made = graph.to_dict()
+        sheet = next((s for s in self.sheets if s.graph.to_dict() == made), None)
+        if sheet is not None:
+            self.activate(sheet)
+        else:
+            sheet = self.new_tab(graph=graph)
+            sheet.modified = True
+            self._label(sheet)
+            self._remember()
+            # whole and in view once the window has settled: a panel beside it may be opening at this moment
+            QtCore.QTimer.singleShot(150, sheet.canvas, sheet.canvas.fit)
+        if node in sheet.graph.nodes:
+            sheet.canvas.select(node)
+        self._say(text or "Opened {}".format(graph.name))
+        return sheet
+
     def adopt(self, graph, notes=()):
         """A pipeline made elsewhere (the Analysis page) onto the sheet; what differs is said."""
         if not self._may_discard():
@@ -961,12 +993,23 @@ class WorkbenchPage(QtWidgets.QWidget):
 
     # ---------------- reports, scripts, comparisons ----------------
 
+    def toggle_compare(self):
+        """The Compare button: opens it under the sheet, and folds it away again with all that is in it."""
+        if self.compare_shown():
+            self.show_bottom(False)
+        else:
+            self.open_compare()
+
     def open_compare(self, with_sheet=True):
         """Compare in the Results panel under the sheet (it was a window of its own before GIOVA): this sheet's
-        pipeline added, unless `with_sheet` is False. A comparison still running is kept, not replaced."""
+        pipeline added. One opened before is kept, with its lists and results; pipelines taken from a sheet are
+        read from it again. With `with_sheet` False a new, empty one, unless a comparison is still running."""
         from .compare import CompareWindow
         old = getattr(self, "_compare", None)
-        if old is not None and old.job is not None:
+        if old is not None and (old.job is not None or with_sheet):
+            if old.job is None:
+                old.follow_sheets(self.graph if self._comparable() else None,
+                                  [s.graph for s in self.sheets if s is not self.sheet])
             self.show_bottom(True, "Results")
             return old
         others = [s.graph for s in self.sheets if s is not self.sheet]
@@ -1011,6 +1054,26 @@ class WorkbenchPage(QtWidgets.QWidget):
             saved = pipeline_report(self.graph, outputs, self.canvas).save(path)
         recent.remember(recent.REPORTS, saved[0] if isinstance(saved, list) else saved, name=self.graph.name)
         self._say(saved_text(saved))
+        return path
+
+    def report_to_obsidian(self):
+        """The report as a new note in the connected Obsidian vault; its path, or None."""
+        from ..jobs import busy
+        from .report import pipeline_report
+        outputs = self.outputs()
+        if not outputs:
+            self._say("Run the pipeline first: the report shows its results")
+            return None
+        self.inspector._keep_choices()
+
+        def build():
+            self._say("Writing the report…")
+            with busy():
+                return pipeline_report(self.graph, outputs, self.canvas)
+        path, said = obsidian.send(build, self.window())
+        if path is not None:
+            recent.remember(recent.REPORTS, path, name=self.graph.name)
+        self._say(said)
         return path
 
     def export_python(self, path=None):
@@ -1081,7 +1144,7 @@ class WorkbenchPage(QtWidgets.QWidget):
         if node_id != getattr(self, "_shown_node", None):
             self.side_scroll.verticalScrollBar().setValue(0)      # another block: its settings from the top
             self._shown_node = node_id
-        self.inspector.show_node(self.graph, node_id, self._outputs(node_id))
+        self.inspector.show_node(self.graph, node_id, self._outputs(node_id), self._changed_by(node_id))
         if node_id in self.errors:
             message = self.errors[node_id]
             self.inspector.show_error(message, problems.fixes(self, node_id, message))
@@ -1096,7 +1159,7 @@ class WorkbenchPage(QtWidgets.QWidget):
         self.canvas.refresh(node_id)
         self._changed()
         if node_id == self.inspector.node_id:
-            self.inspector.show_outputs(self._outputs(node_id))
+            self.inspector.show_outputs(self._outputs(node_id), self._changed_by(node_id))
 
     def _show_pending(self):
         if self._pending:
@@ -1283,6 +1346,23 @@ class WorkbenchPage(QtWidgets.QWidget):
         key = keys.get(node_id)
         return self.cache.get(key) if key else None
 
+    def _changed_by(self, node_id):
+        """How much a cleaning block that is up to date changed its signal, in words; "" for any other."""
+        from ...pipeline import provenance
+        if node_id not in self.graph.nodes or self.graph.nodes[node_id].type not in provenance.CLEANERS:
+            return ""
+        return provenance.change_line(provenance.change(self.graph, self.outputs(), node_id))
+
+    def _mains_wrong(self, graph, node_id, keys):
+        """True when this block, not one before it, noted that mains is at the other frequency."""
+        if graph.nodes[node_id].type not in ("filter", "line_noise"):
+            return False
+        out = self.cache[keys[node_id]].get("raw")
+        feed = graph.feeds(node_id).get("raw")
+        given = (self.cache.get(keys.get(feed.source)) or {}).get(feed.output) if feed is not None else None
+        own = getattr(out, "cleaning", [])[len(getattr(given, "cleaning", [])):]
+        return any(line.startswith("Check mains") for line in own)
+
     def _refresh_states(self, sheet=None):
         sheet = sheet or self.sheet
         keys = Runner(sheet.graph, self.cache).current_keys()
@@ -1296,6 +1376,8 @@ class WorkbenchPage(QtWidgets.QWidget):
             elif key in self.cache:
                 lines = [result_line(v) for v in self.cache[key].values()]
                 states[node_id] = ("done", " · ".join(line for line in lines if line), "")
+                if self._mains_wrong(sheet.graph, node_id, keys):
+                    states[node_id] = ("done", "check Mains: 50 or 60 Hz? · " + states[node_id][1], "")
             elif self.cache:
                 states[node_id] = ("stale", "changed: Run to update", "")
         if sheet.status in (RUNNING, STOPPING):

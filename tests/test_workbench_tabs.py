@@ -21,7 +21,7 @@ from test_epochs import lateralised  # noqa: E402
 from test_pipeline import imagery, save_fif  # noqa: E402
 from test_trial_analysis import scratch  # noqa: E402
 from test_workbench import fresh_sheet  # noqa: E402
-from eeg.pipeline import Graph, Runner, templates  # noqa: E402
+from eeg.pipeline import Graph, Runner, batch, templates  # noqa: E402
 from eeg.pipeline.graph import Stopped  # noqa: E402
 from eeg.ui.preferences import user_settings  # noqa: E402
 from eeg.ui.workbench import WorkbenchPage  # noqa: E402
@@ -189,6 +189,50 @@ class RunTests(unittest.TestCase):
             self.assertTrue(page.results.isAncestorOf(compare))
             self.assertEqual(len(compare.graphs), 1)             # this sheet, ready to compare
             page.show_bottom(False)
+
+    def test_the_compare_button_folds_compare_and_keeps_what_is_in_it(self):
+        page = self.page
+        page.set_graph(templates.csp_lda("a.fif"))
+        page.compare_button.click()
+        compare = page._compare
+        self.assertTrue(page.compare_shown() and page.compare_button.isChecked())
+        self.assertTrue(compare.add_pipeline(templates.csp_lda("a.fif"), "template"))
+        compare.result = result = object.__new__(batch.Comparison)      # a run's results
+        result.graphs = []
+        page.compare_button.click()                                     # the second press closes it
+        self.assertFalse(page.bottom.isVisibleTo(page))
+        self.assertFalse(page.compare_button.isChecked())
+        page.compare_button.click()                                     # the third shows it as it was
+        self.assertIs(page._compare, compare)
+        self.assertIs(compare.result, result)
+        self.assertEqual(len(compare.graphs), 2)
+        self.assertTrue(page.compare_button.isChecked())
+        page.bottom.setCurrentWidget(page.log)                          # the Log is not Compare: a press shows it
+        self.assertFalse(page.compare_button.isChecked())
+        page.compare_button.click()
+        self.assertIs(page.bottom.currentWidget(), page.results)
+        page.strip.clicked.emit()                                       # folded by the strip, the button knows
+        self.assertFalse(page.compare_button.isChecked())
+
+    def test_compare_opened_again_reads_an_edited_sheet_anew(self):
+        page = self.page
+        page.set_graph(templates.csp_lda("a.fif"))
+        compare = page.open_compare()
+        page.canvas.graph.set("filter1", low=6.0)
+        page.show_bottom(False)
+        page.compare_button.click()
+        self.assertEqual(len(compare.graphs), 1)
+        self.assertEqual(compare.graphs[0][0].params("filter1")["low"], 6.0)
+        page.new_tab(graph=templates.csp_lda("b.fif"))                  # another sheet in front: added beside it
+        page.show_bottom(False)
+        page.compare_button.click()
+        self.assertEqual(len(compare.graphs), 2)
+        self.assertEqual(len({g.name for g, _ in compare.graphs}), 2)
+        compare.pipelines.setCurrentRow(1)
+        compare._remove_pipeline()
+        page.show_bottom(False)
+        page.compare_button.click()
+        self.assertEqual(len(compare.graphs), 1)                        # taken out by hand: not put back
 
     def test_stop_keeps_what_was_computed_and_run_goes_on_from_there(self):
         with scratch() as directory:

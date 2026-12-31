@@ -641,6 +641,30 @@ class SelectBest(Library):
         return super().fit(_rows(x, "Select features"), y)
 
 
+class Components(Library):
+    """The features' principal components, found on the training trials: as many as explain a share of the variance
+    (`components` below 1), or that many."""
+
+    def __init__(self, components=0.95, seed=42):
+        from sklearn.decomposition import PCA
+        components = float(components)
+        if not (0 < components < 1 or (components >= 1 and components == int(components))):
+            raise ValueError("PCA keeps a share of the variance between 0 and 1, or a whole number of components")
+        super().__init__(PCA(n_components=components if components < 1 else int(components), svd_solver="full"),
+                         None, seed)
+        self.components = components
+
+    def fit(self, x, y):
+        x = _rows(x, "PCA")
+        if self.components >= 1:
+            # n centred trials span n - 1 directions
+            self.estimator.set_params(n_components=max(1, min(int(self.components), x.shape[0] - 1, x.shape[1])))
+        return super().fit(x, y)
+
+    def transform(self, x):
+        return super().transform(_rows(x, "PCA"))
+
+
 #: A trial's covariance whose smallest eigenvalue is below this share of its largest is singular: rounding
 #: leaves about 1e-16 where a direction is empty, and recorded EEG stays above about 1e-6.
 SINGULAR = 1e-12
@@ -722,6 +746,7 @@ STEPS = {
     "nbpw": lambda seed=42, **p: NBPW(),
     "standardize": lambda seed=42, **p: Standardize(),
     "select": lambda seed=42, **p: SelectBest(seed=seed, **p),
+    "pca": lambda seed=42, **p: Components(seed=seed, **p),
     "covariance": _covariances,
     "tangent": _tangent,
     "lda": lambda seed=42, **p: LDA(**p),
@@ -733,6 +758,7 @@ STEPS = {
 }
 CLASSIFIERS = ("lda", "svm", "logistic", "forest", "knn", "mdm", "nbpw")
 NAMES = {"augment": "Augment", "csp": "CSP", "trcsp": "TRCSP", "standardize": "Standardize", "select": "Select",
+         "pca": "PCA",
          "covariance": "Covariance", "tangent": "Tangent space", "lda": "LDA", "svm": "SVM",
          "logistic": "Logistic regression", "forest": "Random forest", "knn": "kNN", "mdm": "MDM", "fbcsp": "FBCSP",
          "mibif": "MIBIF", "nbpw": "NBPW"}
@@ -775,6 +801,10 @@ KFOLD, REPEATED, CHRONOLOGICAL = "k-fold", "repeated k-fold", "chronological"
 SCHEMES = (KFOLD, REPEATED, CHRONOLOGICAL)
 #: Not a split of one recording: trained on the other recordings, tested on this one.
 ACROSS = "leave one recording out"
+PEOPLE = "leave one person out"
+LATER = "trained on the first recordings, tested on later ones"
+#: Trained on some recordings and tested on another: one result each, no folds
+BETWEEN = (ACROSS, PEOPLE, LATER)
 
 
 def stratified_folds(labels, n_folds=5, seed=42):
@@ -941,8 +971,10 @@ class Scores:
         return float(np.mean(self.fold_auc)) if self.fold_auc else float("nan")
 
     def split_text(self):
-        if self.scheme == ACROSS:
-            return "trained on the other recordings"
+        if self.scheme in BETWEEN:
+            return {PEOPLE: "trained on the other people's recordings",
+                    LATER: "trained on this person's first recordings"}.get(self.scheme,
+                                                                             "trained on the other recordings")
         if self.scheme == CHRONOLOGICAL:
             return "chronological split"
         if self.scheme == REPEATED:
@@ -1246,8 +1278,10 @@ def _fit_chain(steps, x_train, y_train, x_test):
     return classifier, np.asarray(classifier.predict(b)).astype(str), classifier.decision(b)
 
 
-def leave_one_out(groups, model, seed=42, progress=None, stop=None):
+def leave_one_out(groups, model, seed=42, progress=None, stop=None, tests=None, scheme=ACROSS):
     """Scores per group: the model trained on every other group's trials, tested on this one's.
+
+    tests: [(the group tested, the groups trained on)] by number, when it is not each on all the others.
 
     `groups` is [(name, values, labels, ids)], one per recording or subject. This is the
     question a BCI meets with a new user: does what was learned from others carry over? It is
@@ -1260,13 +1294,20 @@ def leave_one_out(groups, model, seed=42, progress=None, stop=None):
     if len(shapes) > 1:
         raise ValueError("The recordings give trials of different shapes ({}): give them the same channels, "
                          "rate and window".format(", ".join(str(s) for s in shapes)))
+    if tests is None:
+        tests = [(k, [j for j in range(len(groups)) if j != k]) for k in range(len(groups))]
     results = []
-    for k, (name, x, labels, ids) in enumerate(groups):
+    for done, (k, others) in enumerate(tests, start=1):
+        name, x, labels, ids = groups[k]
+        if k in others or not others:
+            raise ValueError("{}: a recording is tested with what was learned from others".format(name))
         if stop is not None and stop():
             break
         if progress:
-            progress("Testing on {} ({}/{}), trained on the others".format(name, k + 1, len(groups)))
-        train = [g for j, g in enumerate(groups) if j != k]
+            progress("Testing on {} ({}/{}), trained on {}".format(
+                name, done, len(tests), "the others" if scheme == ACROSS else ", ".join(groups[j][0] for j in others)
+                if len(others) < 4 else "{} recordings".format(len(others))))
+        train = [groups[j] for j in others]
         x_train = np.concatenate([np.asarray(g[1]) for g in train])
         y_train = np.concatenate([np.asarray(g[2]).astype(str) for g in train])
         truth = np.asarray(labels).astype(str)
@@ -1285,7 +1326,7 @@ def leave_one_out(groups, model, seed=42, progress=None, stop=None):
             model.describe(), 1, seed, max(counts.values()) / len(truth), random_limit(truth, 0.05),
             random_limit(truth, 0.01),
             fold_balanced=[float(np.mean([np.mean(predicted[truth == c] == c) for c in np.unique(truth)]))],
-            scheme=ACROSS,
+            scheme=scheme,
             chosen=[{k2: v for s in steps if getattr(s, "chosen", None) for k2, v in s.chosen.items()}],
             balanced_limit=balanced_limit(truth), fold_kappa=[cohen_kappa(truth, predicted)],
             fold_f1=[macro_f1(truth, predicted)]))

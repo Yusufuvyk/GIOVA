@@ -69,7 +69,12 @@ class Module:
         self.imports = {}
         #: name -> Definition
         self.definitions = {}
-        for node in self.tree.body:
+        # An import with a stand-in for a missing library (try ... except ImportError) counts as the import itself:
+        # the script names the library among its requirements.
+        body = [inner for node in self.tree.body
+                for inner in (node.body if isinstance(node, ast.Try) and all(
+                    isinstance(one, (ast.Import, ast.ImportFrom)) for one in node.body) else [node])]
+        for node in body:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for local, target in _import_targets(node, self.name):
                     self.imports[local] = target

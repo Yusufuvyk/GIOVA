@@ -23,8 +23,12 @@ data_local/
 *.vhdr
 *.vmrk
 *.eeg
+!tests/data/
 !tests/data/**
 
 # test scratch, and what the validation scripts write
 tests/.tmp/
 validation-output/
+
+# where Anitta is on this computer
+giova.local.json

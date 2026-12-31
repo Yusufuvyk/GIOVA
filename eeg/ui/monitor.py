@@ -855,16 +855,23 @@ class MonitorPage(QtWidgets.QWidget):
                         self.connection_label.setText('Stopped · no source selected')
         self._begin_streaming()
 
+    def _what_to_check(self):
+        """What to look at when the chosen source did not start: a file needs no dongle, a Unicorn has none."""
+        if not self.panel.is_live:
+            return ""
+        if self.panel.board is UNICORN:
+            return ("\n\nCheck that the Unicorn is switched on and paired in Windows' Bluetooth settings, that no "
+                    "other program is using it, and that its serial number is right (blank: the first one paired).")
+        return "\n\nCheck that the dongle is plugged in, that the board is on, and that the port is correct."
+
     def _start_failed(self, exc):
         if self.source is not None:
             self.source.close()
         self.source = None
         self.player = None
-        self.connection_label.setText('Connection failed · check device and port')
-        QtWidgets.QMessageBox.critical(
-            self, "Could not start",
-            "{}\n\nFor live mode, check the dongle is connected and "
-            "the port is correct.".format(exc))
+        self.connection_label.setText('Connection failed · check the device' if self.panel.is_live else
+                                      'The file was not opened')
+        QtWidgets.QMessageBox.critical(self, "Could not start", "{}{}".format(exc, self._what_to_check()))
 
     def _connected(self, source, error):
         """The background connect finished: carry on with Start on the GUI thread."""

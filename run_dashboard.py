@@ -40,8 +40,10 @@ def relaunch_if_needed():
 def main():
     relaunch_if_needed()
     sys.path.insert(0, str(HERE))
-    from pyqtgraph.Qt import QtWidgets
+    from pyqtgraph.Qt import QtCore, QtWidgets
     from eeg.ui.splash import show_splash
+    # Anitta's web view is loaded much later, but it needs this said before the application is made
+    QtWidgets.QApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QtWidgets.QApplication(sys.argv)
     splash = show_splash(app)
     from eeg.ui.app import main as run

@@ -40,9 +40,52 @@ DEFAULTS = {
     # A plain drag on the Workbench's empty sheet: "pan" moves the sheet (Shift + drag selects), "select" draws a
     # selection box (Space or the middle button + drag moves the sheet).
     'workbench/drag': ('pan', str),
+    # Reports as notes: the connected Obsidian vault ('' for none), the folder in it, and whether the note is opened.
+    'obsidian/vault': ('', str),
+    'obsidian/folder': ('GIOVA', str),
+    'obsidian/open': (True, bool),
 }
 
 _store = None
+
+#: This program's own place in the registry and under the user's folder. An installed GIOVA without Anitta keeps
+#: "GIOVA", so both can be used side by side.
+OWN = 'GIOVA One'
+BEFORE = 'GIOVA'
+#: Set in each of this program's stores once the values of that earlier GIOVA were taken over.
+TAKEN = 'taken_over/from'
+#: Names a folder that holds the settings and everything else of its own instead: the self-test, and screenshots.
+ELSEWHERE = 'GIOVA_SETTINGS'
+
+
+def take_over(store, before):
+    """The values of an earlier GIOVA (`before`, only read) into `store`, once: later changes stay apart."""
+    if store.contains(TAKEN):
+        return False
+    for key in before.allKeys():
+        if not store.contains(key):
+            store.setValue(key, before.value(key))
+    store.setValue(TAKEN, before.organizationName() or BEFORE)
+    return True
+
+
+def own_settings(name):
+    """This program's settings called `name`; at the first start with what the earlier GIOVA had."""
+    if os.environ.get(ELSEWHERE):
+        return QtCore.QSettings(str(own_folder() / (name + '.ini')), QtCore.QSettings.Format.IniFormat)
+    store = QtCore.QSettings(OWN, name)
+    take_over(store, QtCore.QSettings(BEFORE, name))
+    return store
+
+
+def own_folder():
+    """This program's own files on this computer: Anitta's chats and the log of her last start."""
+    if os.environ.get(ELSEWHERE):
+        return Path(os.environ[ELSEWHERE])
+    if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+        return Path(__file__).resolve().parents[2] / 'tests' / '.tmp' / 'own'
+    place = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.StandardLocation.GenericDataLocation)
+    return Path(place) / OWN
 
 
 def user_settings():
@@ -58,7 +101,7 @@ def user_settings():
     if _store is None or getattr(_store, 'origin', None) != wanted:
         _store = (QtCore.QSettings(str(Path(__file__).resolve().parents[2] / 'tests' / '.tmp' / 'monitor.ini'),
                                    QtCore.QSettings.Format.IniFormat)
-                  if offscreen else QtCore.QSettings('GIOVA', 'GIOVA'))
+                  if offscreen else own_settings('GIOVA'))
         _store.origin = wanted
     return _store
 

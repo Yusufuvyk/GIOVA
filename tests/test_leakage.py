@@ -62,6 +62,7 @@ CHAINS = {
     "mdrm": (learn.Model().then("covariance", estimator="scm").then("mdm"), "trials"),
     "standardize": (learn.Model().then("standardize").then("lda"), "features"),
     "select": (learn.Model().then("select", k=2).then("logistic", tune=True), "features"),
+    "pca": (learn.Model().then("standardize").then("pca", components=2).then("lda"), "features"),
     "svm": (learn.Model().then("standardize").then("svm", kernel="rbf", tune=True), "features"),
     "forest": (learn.Model().then("forest", trees=25), "features"),
     "knn": (learn.Model().then("knn", tune=True), "features"),

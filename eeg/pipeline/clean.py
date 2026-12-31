@@ -95,6 +95,38 @@ def subtract_mains(data, fs, mains=50.0, width=0.0, window=10.0):
     return data
 
 
+#: Mains stands out of the spectrum: its peak is this many times the power beside it, or more; it does not: less
+#: than the second. Between the two nothing is said.
+MAINS_CLEAR, MAINS_ABSENT = 10.0, 3.0
+
+
+def mains_peak(data, fs, line):
+    """How many times the power beside it a peak at `line` Hz has (median over at most 32 channels, in the middle
+    minute of the longest stretch without gaps); nan when it cannot be told."""
+    data = np.asarray(data, dtype=float)
+    runs = list(finite_runs(np.isfinite(data).all(axis=0)))
+    if not runs or line + 6 >= fs / 2:
+        return np.nan
+    start, end = max(runs, key=lambda run: run[1] - run[0])
+    if end - start < 8 * fs:
+        return np.nan
+    start = max(start, (start + end) // 2 - int(30 * fs))
+    rows = np.unique(np.linspace(0, len(data) - 1, min(len(data), 32)).astype(int))
+    freqs, power = signal.welch(data[rows, start:min(end, start + int(60 * fs))], fs=fs, nperseg=int(2 * fs))
+    away = np.abs(freqs - line)
+    beside = np.median(power[:, (away >= 2) & (away <= 6)], axis=1)
+    alive = beside > 0
+    return float(np.median(power[alive][:, away <= 0.6].max(axis=1) / beside[alive])) if alive.any() else np.nan
+
+
+def mains_elsewhere(data, fs, mains):
+    """50 or 60 when the recording has mains there and none at `mains`, the other of the two; else 0."""
+    other = {50.0: 60.0, 60.0: 50.0}.get(float(mains), 0.0)
+    if other and mains_peak(data, fs, other) >= MAINS_CLEAR and mains_peak(data, fs, float(mains)) < MAINS_ABSENT:
+        return other
+    return 0.0
+
+
 # ----------------------------------------------------------------------
 # electrodes: what one channel would be, from the others
 # ----------------------------------------------------------------------
@@ -561,6 +593,45 @@ def faster_bad_channels(data, fs, names, threshold=FASTER_Z, reference=""):
     found = outliers({"correlation with the others": alike, "variance": spread, "Hurst exponent": rough}, threshold)
     reasons.update({names[rows[k]]: why for k, why in found.items() if rows[k] != near})
     return {n: reasons[n] for n in names if n in reasons}, skipped
+
+
+def spectrum_bad_channels(data, fs, names, band=(1.0, 125.0), threshold=FASTER_Z, passes=2):
+    """({channel: [reasons]}, [checks that could not be made]) by HAPPE's step: a channel whose power spectrum (dB)
+    lies beyond `threshold` standard deviations from the other channels' at any frequency of `band`; looked for
+    `passes` times, each time among the channels still good. As EEGLAB 14's `pop_rejchan` measures it, on which the
+    channels found depend: windows of 1 s side by side (Hamming, MATLAB's `pwelch`), and no frequencies past the
+    point where a low-pass has left nothing (a mean below -20 dB)."""
+    names = list(names)
+    there, missing = present(data)
+    reasons = {names[row]: [reason] for row, reason in missing.items()}
+    rows = [k for k in range(len(names)) if k not in missing]
+    if len(rows) < fewest(threshold):
+        raise ValueError("HAPPE's rule compares each channel with the rest and needs at least {} channels with a "
+                         "signal; there are {}. Use PREP criteria, or name the bad channels".format(
+                             fewest(threshold), len(rows)))
+    x = data[rows][:, there]
+    size = min(int(round(fs)), x.shape[1])
+    freqs, power = signal.welch(x, fs=fs, window=signal.get_window("hamming", size, fftbins=False), noverlap=0,
+                                detrend=False)
+    first, last = (int(np.abs(freqs - edge).argmin()) for edge in band)
+    freqs, power = freqs[first:last + 1], power[:, first:last + 1]
+    decibels = 10 * np.log10(np.maximum(power, 1e-20))
+    good = np.arange(len(rows))
+    for _ in range(passes):
+        if len(good) < fewest(threshold):
+            break
+        levels = decibels[good]
+        faded = np.flatnonzero(levels.mean(axis=0) < -20)
+        if faded.size and faded[0] > 10:
+            levels = levels[:, :faded[0] - 10]
+        spread = levels.std(axis=0, ddof=1)
+        z = (levels - levels.mean(axis=0)) / np.where(spread > 1e-12, spread, np.inf)
+        far = np.abs(z).max(axis=1) > threshold
+        for k in np.flatnonzero(far):
+            worst = int(np.abs(z[k]).argmax())
+            reasons[names[rows[good[k]]]] = ["power at {:g} Hz (z {:.1f})".format(freqs[worst], z[k, worst])]
+        good = good[~far]
+    return {n: reasons[n] for n in names if n in reasons}, []
 
 
 def _slope(x, fs, low, high):

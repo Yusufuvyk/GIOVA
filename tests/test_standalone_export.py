@@ -164,6 +164,15 @@ class PinTests(unittest.TestCase):
 
 
 class TemplateTests(Matching, unittest.TestCase):
+    def test_events_written_down_are_in_the_script(self):
+        with scratch() as directory:
+            path = save_fif(lateralised(), directory)
+            graph = Graph("Written events", "")
+            graph.chain(("load", {"path": str(path), "event_table": ["10 | rose", "20 | lemon"],
+                                  "shift_ms": 12.0}),
+                        ("epochs", {"tmin": 0.0, "tmax": 4.0}))
+            self.assert_same(on_the_sheet(graph), run_alone(to_python(graph), directory, "t"), "written events")
+
     def test_every_template_and_literature_profile_matches_the_sheet(self):
         builds = {**templates.TEMPLATES, **literature.LIBRARY}
         with scratch() as directory:
@@ -190,8 +199,9 @@ def _branches(path):
     graph.connect(window, "epochs", fft, "epochs")
     features = graph.add("features", {"selected": ["band:alpha", "relative:alpha", "rms", "mobility"]})
     graph.connect(window, "epochs", features, "epochs")
-    # features -> standardise -> select -> tuned SVM, repeated k-fold
-    _, _, svm = graph.chain("standardize", ("select", {"k": 6}), ("svm", {"kernel": "rbf", "tune": True}))
+    # features -> standardise -> select -> PCA -> tuned SVM, repeated k-fold
+    *_, svm = graph.chain("standardize", ("select", {"k": 6}), ("pca", {"components": 4}),
+                          ("svm", {"kernel": "rbf", "tune": True}))
     cv1 = graph.add("cross_validate", {"folds": 4, "scheme": learn.REPEATED, "repeats": 2})
     graph.connect(features, "features", cv1, "data")
     graph.connect(svm, "model", cv1, "model")
@@ -210,10 +220,11 @@ def _branches(path):
     graph.connect(features, "features", cv4, "data")
     graph.connect(logistic, "model", cv4, "model")
     # ICA (a component named by hand), then a Welch PSD and LDA without shrinkage
-    ica, ica_epochs, psd, power = graph.chain(
+    eyes, ica, ica_epochs, psd, power = graph.chain(
+        ("eye_correction", {"eog_channels": ["C3"]}),
         ("ica", {"eog_channels": [], "exclude": [0], "components": 3.0}), ("epochs", {"tmin": 2.0, "tmax": 5.0}),
         ("psd", {"window": 0.5}), ("band_power", {"log": False}))
-    graph.connect(channels, "raw", ica, "raw")
+    graph.connect(channels, "raw", eyes, "raw")
     lda = graph.add("lda", {"shrinkage": "none"})
     cv5 = graph.add("cross_validate", {"folds": 4})
     graph.connect(power, "features", cv5, "data")

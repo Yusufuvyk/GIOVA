@@ -23,6 +23,7 @@ def derive(recording, data=None, fs=None, names=None):
         setattr(out, slot, getattr(recording, slot))
     out.reading = list(recording.reading)       # copies: a note added to the new one is not the old one's
     out.cleaning = list(recording.cleaning)
+    out.before_drop = list(recording.before_drop)
     return out
 
 
@@ -79,6 +80,10 @@ class Epochs:
     reference: str = ""
     #: {trial id: [channels interpolated in that trial alone]} (Clean trials)
     repaired: dict = field(default_factory=dict)
+    #: every channel's name before Bad channels took some out (`Recording.before_drop`), and those that Rebuild
+    #: channels put back in every trial
+    before_drop: list = field(default_factory=list)
+    rebuilt: list = field(default_factory=list)
 
     @property
     def times(self):
@@ -93,6 +98,7 @@ class Epochs:
             len(self.labels), counts, len(self.names), self.tmin, self.tmin + self.data.shape[-1] / self.fs,
             " · " + left_out_line(self.rejected) if self.rejected else "",
             (" · " + self.repaired_line() if self.repaired_line() else "") +
+            (" · rebuilt in every trial: " + ", ".join(self.rebuilt) if self.rebuilt else "") +
             (" · not measured (switched off or flat): " + ", ".join(self.unmeasured) if self.unmeasured else ""))
 
     def repaired_line(self):
@@ -182,6 +188,8 @@ class IcaResult:
     manual: list = field(default_factory=list)
     #: {component: why it stands apart from the others}, when a rule other than the EOG correlation chose them
     reasons: dict = field(default_factory=dict)
+    #: MARA's probability of each component being an artifact; empty when it was not asked
+    artifact: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
     @property
     def n_components(self):
@@ -190,6 +198,28 @@ class IcaResult:
     def describe(self):
         return "{} components ({}); removed {}".format(
             self.n_components, self.method, ", ".join(str(c) for c in self.excluded) if self.excluded else "none")
+
+
+@dataclass
+class PhaseLocking:
+    """Inter-trial phase coherence: 1 where every trial has the same phase, near 0 where phases are random."""
+    names: list
+    freqs: np.ndarray
+    #: s from each event
+    times: np.ndarray
+    #: condition -> (n_channels, n_freqs, n_times), 0 to 1
+    maps: dict
+    #: condition -> how many trials
+    counts: dict
+
+    def by_chance(self, condition, p=0.05):
+        """What random phases stay under with probability 1 - p at one time and frequency (Rayleigh's test)."""
+        return min(float(np.sqrt(-np.log(p) / self.counts[condition])), 1.0)
+
+    def describe(self):
+        return "Phase locking of {} channels, {:g}-{:g} Hz ({})".format(
+            len(self.names), self.freqs[0], self.freqs[-1],
+            ", ".join("{} ×{}".format(k, v) for k, v in self.counts.items()))
 
 
 @dataclass

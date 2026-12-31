@@ -44,7 +44,14 @@ ICA = "ica"
 
 #: band power of two windows of the same trials compared, with a paired test
 CONTRAST = "contrast"
-TYPES = (RAW, EPOCHS, SPECTRUM, FEATURES, MODEL, SCORES, TF, ICA, CONTRAST)
+#: how alike the trials' phase is at each time and frequency (pipeline.data.PhaseLocking)
+PHASE = "phase"
+TYPES = (RAW, EPOCHS, SPECTRUM, FEATURES, MODEL, SCORES, TF, ICA, CONTRAST, PHASE)
+
+
+#: What a block that ran out of memory says.
+NO_MEMORY = ("The computer has not enough free memory for this step. Close other programs, or give it less: a "
+             "Downsample block before it, fewer channels, or a shorter recording")
 
 
 class PipelineError(Exception):
@@ -399,22 +406,37 @@ class Graph:
             self.views[ids[node_id]] = view
         return list(ids.values())
 
-    def arrange(self, dx=220.0, dy=130.0):
-        """Place nodes in columns, each as close as it can be to the block it feeds; for templates.
+    #: How many blocks stand side by side before `arrange` goes on in a line below: more than these and the whole
+    #: pipeline in view is too small to read.
+    PER_LINE = 6
 
-        A model chain (CSP -> LDA) then ends right beside the Cross-validate block it plugs into.
+    def arrange(self, dx=220.0, dy=130.0, per_line=PER_LINE, corner=(0.0, 0.0)):
+        """Place nodes in columns, each as close as it can be to the block it feeds: for templates and Tidy up.
+
+        A model chain (CSP -> LDA) then ends right beside the Cross-validate block it plugs into. A pipeline of
+        more than `per_line` columns goes on in lines below, broken where the data change (recording to trials)
+        when it can. `corner`: where the upper left block stands.
         """
         height = {}
         for n in reversed(self.order()):
             height[n] = max((height[w.target] + 1 for w in self.wires if w.source == n), default=0)
         top = max(height.values(), default=0)
         depth = {n: top - h for n, h in height.items()}
-        rows = {}
+        rows, places, gives = {}, {}, {}
         # the signal's path along the top row, model chains below it
         for n in sorted(self.order(), key=self._learning):
             row = rows.get(depth[n], 0)
             rows[depth[n]] = row + 1
-            self.nodes[n].position = (depth[n] * dx, row * dy)
+            places[n] = (depth[n], row)
+            outputs = block(self.nodes[n].type).outputs
+            gives.setdefault(depth[n], outputs[0].types[0] if outputs else "")
+        lines = _lines([gives.get(k, "") for k in range(top + 1)], per_line)
+        y = 0.0
+        for start, end in lines:
+            for n, (column, row) in places.items():
+                if start <= column < end:
+                    self.nodes[n].position = (corner[0] + (column - start) * dx, corner[1] + y + row * dy)
+            y += max(rows.get(k, 1) for k in range(start, end)) * dy + LINE_GAP
         return self
 
     def method_fingerprint(self):
@@ -443,6 +465,33 @@ class Graph:
     def _learning(self, node_id):
         """True for a step of a model (CSP, LDA): it describes how to learn, not the signal."""
         return any(p.types[0] == MODEL for p in block(self.nodes[node_id].type).outputs)
+
+
+#: Room between two lines of `Graph.arrange`, beside the blocks' own: the wire from one line to the next runs there.
+LINE_GAP = 30.0
+
+
+def _lines(gives, per_line):
+    """[(first column, column after the last), ...]: columns broken into as few lines of at most `per_line` as
+    hold them; `gives`: what each column's block gives. Of all ways, the one with the most lines that begin where
+    the data change, then the most even one."""
+    n, per_line = len(gives), max(1, int(per_line))
+    if n <= per_line:
+        return [(0, n)]
+    count = -(-n // per_line)
+    even = n / count
+    best = {(0, 0): (0.0, [])}                  # (columns placed, lines used) -> (cost, lines)
+    for used in range(count):
+        for start in range(n):
+            if (start, used) not in best:
+                continue
+            cost, lines = best[(start, used)]
+            for end in range(start + 1, min(n, start + per_line) + 1):
+                changes = end == n or gives[end] != gives[end - 1]
+                total = cost + (0.0 if changes else 100.0) + (end - start - even) ** 2
+                if (end, used + 1) not in best or total < best[(end, used + 1)][0]:
+                    best[(end, used + 1)] = (total, lines + [(start, end)])
+    return best[(n, count)][1]
 
 
 def _source(raw):
@@ -552,7 +601,12 @@ class Runner:
                     outputs = kind.run(inputs, params, context)
                 except (PipelineError, Stopped):
                     raise
-                except (ValueError, KeyError, IndexError, ArithmeticError, OSError, MemoryError) as exc:
+                except (MemoryError, RuntimeError) as exc:
+                    # memory: Python often says nothing at all, SciPy "RuntimeError: Memory error in ..."
+                    said = NO_MEMORY if isinstance(exc, MemoryError) or "memory" in str(exc).lower() else (
+                        "{}: {}".format(type(exc).__name__, exc))
+                    raise PipelineError(node_id, "{}: {}".format(node.label or kind.title, said)) from exc
+                except (ValueError, KeyError, IndexError, ArithmeticError, OSError) as exc:
                     raise PipelineError(node_id, "{}: {}".format(node.label or kind.title, exc)) from exc
                 except Exception as exc:
                     # anything else still belongs to this block: marked on it, not only in the status line

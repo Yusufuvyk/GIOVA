@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ..core import epochs as ep
 from ..core.wavelets import CWT_WAVELET, DISCRETE, cmor_cycles
-from .graph import (Block, CONTRAST, EPOCHS, FEATURES, ICA, MODEL, Param, Port, RAW, SCORES, SPECTRUM, TF,
+from .graph import (Block, CONTRAST, EPOCHS, FEATURES, ICA, MODEL, PHASE, Param, Port, RAW, SCORES, SPECTRUM, TF,
                     applies_when, block, register)
 from . import compute
 from .compute import LEFT_OUT, UNIT_FACTORS, trial_numbers, trial_text  # noqa: F401  (used by the inspector)
@@ -83,6 +83,9 @@ class Load(Block):
         Param("shift_ms", 0.0, "Move events later (ms)", "Every event this much later; negative: earlier. For "
               "the delay between a trigger and the stimulus itself (an olfactometer's air reaching the nose).",
               advanced=True),
+        Param("event_table", [], "Events written down", "seconds | label, one per entry, e.g. 1.478 | rose: used in "
+              "place of the events in the file. For a recording without markers, or whose markers do not say which "
+              "trial was which. Empty: the file's own events.", advanced=True),
     )
     #: 2: one side of a Cho2017 file read alone has an event per trial
     version = 2
@@ -108,7 +111,8 @@ class Load(Block):
 
     def run(self, inputs, params, context):
         return {"raw": compute.read_recording(params["path"], params["condition"], params["rename"],
-                                              params["shift_ms"], progress=context.progress)}
+                                              params["shift_ms"], params["event_table"],
+                                              progress=context.progress)}
 
     def short(self, params):
         return Path(params["path"]).name if params["path"] else "no file chosen"
@@ -116,6 +120,9 @@ class Load(Block):
     def describe(self, params):
         name = Path(params["path"]).name if params["path"] else "(no file)"
         text = "Recording {}{}.".format(name, " ({})".format(params["condition"]) if params["condition"] else "")
+        if params["event_table"]:
+            text += " {} events from a table written down, in place of those in the file.".format(
+                len(params["event_table"]))
         if _names(params["rename"]):
             text += " Events renamed: {}.".format(", ".join(n.replace("=", " → ", 1) for n in _names(params["rename"])))
         if params["shift_ms"]:
@@ -230,10 +237,13 @@ class BadChannels(Block):
               "dropouts, or a signal the others do not predict. FASTER criteria: also those whose correlation, "
               "variance or Hurst exponent lies beyond z = 3 (at least 11 channels; put Re-reference to one channel, "
               "such as Fz, before it, so that the distance to it is allowed for). The result lists each with its "
-              "reason. Below 32 channels PREP criteria find healthy ones too: look at each.",
-              choices=(compute.BY_HAND, compute.PREP, compute.FASTER)),
+              "reason. HAPPE criteria: also those whose power lies beyond z = 3 at any frequency from 1 to 125 Hz, "
+              "looked for twice (at least 11 channels). "
+              "Below 32 channels PREP criteria find healthy ones too: look at each.",
+              choices=(compute.BY_HAND, compute.PREP, compute.FASTER, compute.HAPPE)),
         Param("action", "interpolate", "Then", "interpolate: rebuilt from the other channels by spherical splines "
-              "(MNE-Python, standard 10-05 positions), so every later step keeps the full set; drop: taken out.",
+              "(MNE-Python, standard 10-05 positions), so every later step keeps the full set; drop: taken out "
+              "(Rebuild channels, after Epochs, can put them back).",
               choices=("interpolate", "drop")),
     )
 
@@ -250,6 +260,8 @@ class BadChannels(Block):
         if params["find"] != compute.BY_HAND:
             return "Bad channels found by {}{} and {}.".format(
                 PREP_WORDS if params["find"] == compute.PREP else
+                "HAPPE's criterion (power spectrum in dB beyond |z| = 3 among the channels at any frequency from 1 to "
+                "125 Hz, twice)" if params["find"] == compute.HAPPE else
                 "FASTER's criteria (mean absolute correlation with the channels, variance, Hurst exponent; |z| > 3; "
                 "the first two corrected for the distance to the reference when it is one of the channels)",
                 ", with {} named by hand,".format(", ".join(bad)) if bad else "",
@@ -408,6 +420,73 @@ class Resample(Block):
 
 
 @register
+class EyeCorrection(Block):
+    """Blinks subtracted from every channel by regression on the eye electrodes."""
+    type = "eye_correction"
+    title = "Eye correction"
+    category = PREPROCESS
+    inputs = (Port("raw", (RAW,), "Recording"),)
+    outputs = (Port("raw", (RAW,), "Recording"),)
+    params = (
+        Param("eog_channels", ["Fp1", "Fp2"], "Eye channels", "Electrodes that carry the blinks: EOG channels, or "
+              "those on the forehead. Little EEG is left in them afterwards."),
+        Param("response", 2.0, "Response (s)", "The mean of these seconds after each kind of event is taken out "
+              "before measuring how far blinks reach, so that a P3 that comes with blinks is not taken for one. "
+              "0: off."),
+        Param("lowpass", 15.0, "Subtract below (Hz)", "Blinks are slow. Faster activity of the eye channels, mostly "
+              "muscle, is not carried into the others.", advanced=True),
+    )
+
+    def run(self, inputs, params, context):
+        return {"raw": compute.correct_eyes(inputs["raw"], **params)}
+
+    def short(self, params):
+        return ", ".join(_names(params["eog_channels"])) or "no eye channel"
+
+    def describe(self, params):
+        return ("Blinks removed by regression (Gratton et al., 1983) on {}: the share of the eye signal below {:g} Hz "
+                "that reaches each channel was measured around the blinks{} and subtracted.".format(
+                    ", ".join(_names(params["eog_channels"])), params["lowpass"],
+                    ", without the mean response in the {:g} s after each kind of event,".format(params["response"])
+                    if params["response"] else ""))
+
+
+@register
+class WaveletICA(Block):
+    """What stands out of every independent component taken off the channels; no component is removed whole."""
+    type = "wavelet_ica"
+    title = "Wavelet ICA"
+    category = PREPROCESS
+    inputs = (Port("raw", (RAW,), "Recording"),)
+    outputs = (Port("raw", (RAW,), "Cleaned"),)
+    params = (
+        Param("times", 1.0, "Threshold (×)", "What stands above this many times a component's noise (the universal "
+              "threshold) is taken for artifact and subtracted. Higher: less is taken."),
+        Param("wavelet", "coif5", "Wavelet", choices=("coif5", "coif3", "db4", "sym4"), advanced=True),
+        Param("level", 5, "Levels", "How often the signal is halved in frequency.", advanced=True),
+        Param("method", compute.EXTENDED, "ICA method", choices=compute.ICA_METHODS, advanced=True),
+        Param("fit_highpass", 0.0, "Fit on high-pass (Hz)", "ICA is fitted on a copy high-passed at this frequency. "
+              "0: on the recording as it is, which should then be high-passed at 1 Hz before this block.",
+              advanced=True),
+        Param("seed", 42, "Seed", advanced=True),
+    )
+
+    def run(self, inputs, params, context):
+        return {"raw": compute.wavelet_ica(inputs["raw"], **params, progress=context.progress)}
+
+    def short(self, params):
+        return "{} · × {:g}".format(params["wavelet"], params["times"])
+
+    def describe(self, params):
+        return ("Wavelet-enhanced independent component analysis ({}{}): every component's stationary wavelet "
+                "transform ({}, {} levels) softly thresholded at {}the universal threshold, and what passed "
+                "it subtracted from the channels.".format(
+                    params["method"], ", fitted on a {:g} Hz high-passed copy".format(params["fit_highpass"])
+                    if params["fit_highpass"] else "", params["wavelet"], params["level"],
+                    "" if params["times"] == 1 else "{:g} times ".format(params["times"])))
+
+
+@register
 class IcaBlock(Block):
     type = "ica"
     title = "ICA"
@@ -422,11 +501,14 @@ class IcaBlock(Block):
         Param("exclude", [], "Also remove", "Component numbers to remove by hand, e.g. 0, 3."),
         Param("find", compute.EOG, "Find by", "EOG correlation: components that follow the EOG reference. FASTER "
               "criteria: also those unlike the other components (beyond z = 3) in median gradient, spectral slope, "
-              "map, Hurst exponent or correlation with the EOG reference; at least 11 components.",
-              choices=(compute.EOG, compute.FASTER)),
+              "map, Hurst exponent or correlation with the EOG reference; at least 11 components. MARA: those that "
+              "look like the ones experts called artifacts, of any kind, by map, spectrum and time course; channels "
+              "with 10-20 names, no low-pass below 40 Hz before it; the EOG reference is not used.",
+              choices=(compute.EOG, compute.FASTER, compute.MARA)),
         Param("components", 0.99, "Components", "Below 1: enough components to explain this share of the "
-              "variance. 1 or more: that many."),
-        Param("method", "fastica", "Method", choices=("fastica", "infomax"), advanced=True),
+              "variance. 1 or more: that many. 0: as many as there are independent channels, which FASTER's "
+              "criteria also take when the share leaves fewer than 11."),
+        Param("method", "fastica", "Method", choices=compute.ICA_METHODS, advanced=True),
         Param("threshold", 3.0, "EOG threshold (z)", "How far a component's EOG correlation must stand out "
               "from the others (MNE find_bads_eog). With n components no z can exceed (n-1)/sqrt(n): "
               "with fewer than 12, lower it or name components by hand.", advanced=True,
@@ -434,6 +516,8 @@ class IcaBlock(Block):
         Param("lowpass", 40.0, "Low-pass before (Hz)", "The high cut of the Filter before this block: white noise "
               "shows as a steep fall of the spectrum there. 0: the slope is not used.", advanced=True,
               when=applies_when(find=compute.FASTER)),
+        Param("probability", 0.5, "MARA: remove above", "A component more likely than this to be an artifact is "
+              "removed.", advanced=True, when=applies_when(find=compute.MARA)),
         Param("fit_highpass", 1.0, "Fit on high-pass (Hz)", "ICA is fitted on a copy high-passed at this "
               "frequency, which makes it far more stable, and applied to the recording as it is. 0: off.",
               advanced=True),
@@ -446,18 +530,23 @@ class IcaBlock(Block):
 
     def short(self, params):
         eog = _names(params["eog_channels"])
-        if params["find"] == compute.FASTER:
+        if params["find"] != compute.EOG:
             return params["find"]
         return "EOG: " + ", ".join(eog) if eog else "manual"
 
     def describe(self, params):
         eog = _names(params["eog_channels"])
         size = ("components explaining {:.0%} of the variance".format(params["components"])
-                if params["components"] < 1 else "{:g} components".format(params["components"]))
+                if 0 < params["components"] < 1 else "{:g} components".format(params["components"])
+                if params["components"] else "as many components as independent channels")
         text = ("Independent component analysis ({}, {}) fitted on a {:g} Hz high-passed copy"
                 .format(params["method"], size, params["fit_highpass"]) if params["fit_highpass"] else
                 "Independent component analysis ({}, {})".format(params["method"], size))
-        if params["find"] == compute.FASTER:
+        if params["find"] == compute.MARA:
+            text += ("; components removed that MARA (Winkler et al., 2011; six features of map, spectrum and time "
+                     "course, compared with 1290 components judged by experts) gives a probability above {:g} of being "
+                     "an artifact".format(params["probability"]))
+        elif params["find"] == compute.FASTER:
             text += ("; components removed by FASTER's criteria (|z| > 3 among the components in median gradient, "
                      "{}kurtosis of the map, Hurst exponent{})".format(
                          "spectral slope within 5 Hz of {:g} Hz, ".format(params["lowpass"]) if params["lowpass"]
@@ -605,6 +694,27 @@ class CleanTrials(Block):
             return "Trials not cleaned."
         return ("FASTER's criteria: {}. The z-scores are taken over all trials, without their conditions, before any "
                 "cross-validation.".format("; ".join(steps)))
+
+
+@register
+class RebuildChannels(Block):
+    """Channels that Bad channels took out, back in their places once everything else is clean."""
+    type = "rebuild_channels"
+    title = "Rebuild channels"
+    category = TRIALS
+    inputs = (Port("epochs", (EPOCHS,), "Trials"),)
+    outputs = (Port("epochs", (EPOCHS,), "Trials"),)
+    params = ()
+
+    def run(self, inputs, params, context):
+        return {"epochs": compute.rebuild_channels(inputs["epochs"])}
+
+    def short(self, params):
+        return "those dropped"
+
+    def describe(self, params):
+        return ("The channels left out as bad interpolated from the others by spherical splines (standard 10-05 "
+                "electrode positions).")
 
 
 @register
@@ -859,6 +969,61 @@ class PSD(Block):
             params["window"], params["overlap"],
             "; each trial's linear trend removed first" if params["detrend"] == "linear" else "",
             SIGNAL_MEAN_TEXT if params["signal_mean"] else "")
+
+
+@register
+class Multitaper(Block):
+    type = "multitaper"
+    title = "Multitaper PSD"
+    category = SPECTRAL
+    inputs = (Port("epochs", (EPOCHS,), "Trials"),)
+    outputs = (Port("spectrum", (SPECTRUM,), "Spectrum"),)
+    params = (Param("bandwidth", 0.0, "Bandwidth (Hz)", "How wide around each frequency the power is averaged: wider "
+                    "is steadier, narrower tells rhythms apart. 0: 8 / trial length (2 Hz for 4 s), seven tapers."),)
+
+    def run(self, inputs, params, context):
+        return {"spectrum": compute.multitaper_spectrum(inputs["epochs"], **params)}
+
+    def short(self, params):
+        return "{:g} Hz wide".format(params["bandwidth"]) if params["bandwidth"] else "automatic width"
+
+    def describe(self, params):
+        return ("Multitaper power spectral density of each whole trial and channel (MNE-Python; orthogonal Slepian "
+                "tapers, {}).".format("{:g} Hz bandwidth".format(params["bandwidth"]) if params["bandwidth"] else
+                                      "bandwidth 8 / trial length"))
+
+
+@register
+class Phase(Block):
+    """Whether the trials' rhythm stands at the same point of its cycle at a moment after the event."""
+    type = "itpc"
+    title = "Phase locking (ITPC)"
+    category = SPECTRAL
+    inputs = (Port("epochs", (EPOCHS,), "Trials"),)
+    outputs = (Port("phase", (PHASE,), "Phase locking"),)
+    params = (
+        Param("channels", ["C3", "Cz", "C4"], "Channels", "Empty: every channel."),
+        Param("fmin", 8.0, "Lowest (Hz)"), Param("fmax", 30.0, "Highest (Hz)"),
+        Param("start", 0.0, "Show from (s)", "The part of the trial kept. The wavelets see the whole trial: cut trials "
+              "about 1 s longer on each side, so that their edges stay outside. From and to 0: all of it."),
+        Param("end", 0.0, "to (s)"),
+        Param("step", 1.0, "Step (Hz)", advanced=True),
+        Param("cycles_low", 4.0, "Cycles, lowest", "Cycles of the wavelet at the lowest frequency, growing evenly to "
+              "those at the highest. More: sharper in frequency, blurrier in time.", advanced=True),
+        Param("cycles_high", 8.0, "Cycles, highest", advanced=True),
+    )
+
+    def run(self, inputs, params, context):
+        return {"phase": compute.phase_locking(inputs["epochs"], **params, progress=context.progress)}
+
+    def short(self, params):
+        return "{:g}–{:g} Hz · {}".format(params["fmin"], params["fmax"],
+                                          ", ".join(_names(params["channels"])) or "all channels")
+
+    def describe(self, params):
+        return ("Inter-trial phase coherence per condition from complex Morlet wavelets ({:g}-{:g} Hz in {:g} Hz "
+                "steps, {:g} to {:g} cycles).".format(params["fmin"], params["fmax"], params["step"],
+                                                      params["cycles_low"], params["cycles_high"]))
 
 
 @register
@@ -1299,6 +1464,27 @@ class SelectStep(_Step):
 
     def describe(self, params):
         return "The {} features with the largest ANOVA F, chosen on the training trials.".format(params["k"])
+
+
+@register
+class PCAStep(_Step):
+    type = "pca"
+    title = "PCA"
+    category = SCALING
+    step = "pca"
+    params = (Param("components", 0.95, "Components", "Below 1: enough components to explain this share of the "
+                    "features' variance. 1 or more: that many. Put Standardize before it when the features have "
+                    "different units: PCA follows the largest numbers."),)
+
+    def short(self, params):
+        kept = params["components"]
+        return "{:.0%} of the variance".format(kept) if kept < 1 else "{:g} components".format(kept)
+
+    def describe(self, params):
+        kept = params["components"]
+        return "Principal component analysis of the features, fitted on the training trials; {} kept.".format(
+            "the components that explain {:.0%} of the variance".format(kept) if kept < 1 else
+            "{:g} component{}".format(kept, "" if kept == 1 else "s"))
 
 
 @register

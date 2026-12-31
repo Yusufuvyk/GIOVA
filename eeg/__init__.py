@@ -23,7 +23,7 @@ __all__ = ["core", "formats", "ui"]
 
 #: The program's name and version, wherever they are shown.
 NAME = "GIOVA"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 #: What it is, in a few words: under the name on Home and the start-up screen.
 TAGLINE = "Open-source biosignal lab"
 #: Where the code, the downloads and the issue tracker live (Help → Send feedback opens it).

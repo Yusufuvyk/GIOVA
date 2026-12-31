@@ -143,6 +143,7 @@ class SheetTests(unittest.TestCase):
                     "augment": "Data augmentation", "csp": "Spatial filters", "trcsp": "Spatial filters",
                     "fbcsp": "Spatial filters", "covariance": "Riemannian geometry", "tangent": "Riemannian geometry",
                     "standardize": "Scaling & selection", "select": "Scaling & selection",
+                    "pca": "Scaling & selection",
                     "mibif": "Scaling & selection"}
         for type_name, heading in expected.items():
             self.assertEqual(under[type_name], heading, type_name)
@@ -729,7 +730,7 @@ class WindowTests(unittest.TestCase):
         from eeg.ui.help_content import TAB_TOPICS, TOPICS
         window = MainWindow()
         names = [window.tabs.tabText(i) for i in range(window.tabs.count())]
-        self.assertEqual(names, ["Home", "Monitor", "Workbench", "Games"])
+        self.assertEqual(names, ["Home", "Monitor", "Workbench", "Curator", "Games", "Anitta"])
         self.assertIn(TAB_TOPICS["Workbench"], dict(TOPICS))
         self.assertTrue(any(isinstance(i, NodeItem) for i in window.workbench.canvas.scene().items()))
         window.close()

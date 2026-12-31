@@ -155,6 +155,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(caught.exception.node, "epochs1")
         self.assertIn("left, right", str(caught.exception))
 
+    def test_a_block_that_runs_out_of_memory_says_so(self):
+        from unittest import mock
+        with scratch() as directory:
+            graph, _, _ = imagery(save_fif(lateralised(trials=10), directory))
+            for error in (MemoryError(), RuntimeError("Memory error in scipy.linalg.svd.")):
+                with mock.patch("eeg.pipeline.compute.cut_epochs", side_effect=error), \
+                        self.assertRaises(PipelineError) as caught:
+                    Runner(graph).run()
+                self.assertEqual(caught.exception.node, "epochs1")
+                self.assertIn("not enough free memory", str(caught.exception))
+
     def test_band_power_features_and_window(self):
         recording = lateralised(trials=10)
         raw = {"raw": recording}

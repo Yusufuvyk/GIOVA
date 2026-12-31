@@ -382,6 +382,18 @@ class LiveUi(unittest.TestCase):
         self.assertTrue(page.panel.mode.isEnabled())
         self.assertFalse(page.timer.isActive())
 
+    def test_a_failed_start_names_what_to_check_for_that_device(self):
+        page = self.page
+        page.stop()
+        page.panel.mode.setCurrentIndex(1)
+        from eeg.core.boards import CYTON, UNICORN
+        for board, said, not_said in ((UNICORN, "Bluetooth", "dongle"), (CYTON, "dongle", "Bluetooth")):
+            with patch.object(type(page.panel), 'board', board):
+                self.assertIn(said, page._what_to_check())
+                self.assertNotIn(not_said, page._what_to_check())
+        page.panel.mode.setCurrentIndex(0)
+        self.assertEqual(page._what_to_check(), "")
+
     def test_spectrum_two_hz_pause_and_bounded_pending_work(self):
         page = self.page
         page.panel.window_seconds.setValue(4)            # spectra from the 4 s just fed

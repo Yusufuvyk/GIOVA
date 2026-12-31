@@ -26,6 +26,8 @@ from pathlib import Path
 def selftest():
     """What a missing DLL or hidden import would break, exercised for real."""
     lines, ok = [], True
+    # settings of its own: a check must not count as the first start, nor change what the user has set
+    os.environ["GIOVA_SETTINGS"] = tempfile.mkdtemp(prefix="giova-selftest-")
 
     def step(name, function):
         nonlocal ok
@@ -194,23 +196,40 @@ def selftest():
             scores.accuracy, riemann.accuracy, exported, len(script.splitlines()))
 
     def window():
-        from pyqtgraph.Qt import QtWidgets
+        from pyqtgraph.Qt import QtCore, QtWidgets
         from eeg.ui.app import MainWindow, use_light_theme
+        QtWidgets.QApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
         use_light_theme(app)
         w = MainWindow()
         w.show()
         app.processEvents()
+        w.open_mode("Curator")
+        assert not w.curator_problem, w.curator_problem
+        app.processEvents()
         w.close()
         from eeg.core.config import DATA_DIR
-        return "data folder {}".format(DATA_DIR)
+        return "with the Curator page, data folder {}".format(DATA_DIR)
+
+    def web_view():
+        # QtWebEngine is a program of its own with data files of its own; the bridge needs QWebChannel too.
+        from eeg.ui.anitta.web import check
+        return check()
+
+    def anitta():
+        # Only what was packed: she is not started here.
+        from eeg.ui.anitta.setup import read_setup
+        found = read_setup()
+        for needed in ("eeg/pipeline/api.py", "curator/core/design.py"):
+            assert found.giova is None or (found.giova / needed).is_file(), needed
+        return found.problem or "code {}, assets {}, node {}".format(found.code, found.assets, found.node)
 
     for name, function in [("board libraries", board_libraries), ("BrainFlow stream + CSV", brainflow_stream),
                            ("filters / spectra / impedance", signal_processing),
                            ("MNE formats / montage", mne_formats), ("MATLAB v7 / v7.3", matlab_files),
                            ("pipeline engine", pipeline),
                            ("game bridge", game_bridge),
-                           ("main window", window)]:
+                           ("main window", window), ("web view", web_view), ("Anitta's files", anitta)]:
         step(name, function)
     report = "\n".join(lines) + "\n\n" + ("SELFTEST OK" if ok else "SELFTEST FAILED") + "\n"
     target = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).parent
@@ -234,8 +253,10 @@ if __name__ == "__main__":
         ok = write_ico(sys.argv[sys.argv.index("--icon") + 1])
         sys.exit(0 if ok else 1)
     # Splash first: Qt alone loads in a fraction of a second, the rest takes longer.
-    from pyqtgraph.Qt import QtWidgets
+    from pyqtgraph.Qt import QtCore, QtWidgets
     from eeg.ui.splash import show_splash
+    # Anitta's web view is loaded much later, but it needs this said before the application is made
+    QtWidgets.QApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QtWidgets.QApplication(sys.argv)
     splash = show_splash(app)
     from eeg.ui.app import main

@@ -551,6 +551,54 @@ class BlockTests(unittest.TestCase):
         plain, usual = compute.run_ica(raw, eog_channels=["Fp1"], components=15)
         self.assertEqual((usual.reasons, plain.cleaning), ({}, []))
 
+    def test_one_large_artifact_does_not_leave_faster_without_components(self):
+        # Dreyer et al. (2023), subject 1: 99% of the variance in one to three components, and FASTER stopped there
+        x = fields(CAP[:32], 60, noise=0.3)
+        x += np.outer(np.linspace(1, 3, 32), 5 * np.random.default_rng(3).laplace(0, 45, x.shape[1]))
+        raw = recording(x, CAP[:32])
+        out, result = compute.run_ica(raw, eog_channels=[], find=compute.FASTER)
+        self.assertEqual(result.patterns.shape, (32, 32))
+        self.assertIn("ICA took all 32 independent components", out.cleaning[0])
+        # a share that leaves enough is taken as it is, and nothing is said about it
+        out, result = compute.run_ica(recording(fields(CAP[:32], 60, noise=0.3), CAP[:32]), eog_channels=[],
+                                      find=compute.FASTER)
+        self.assertGreaterEqual(result.patterns.shape[1], 11)
+        self.assertLess(result.patterns.shape[1], 32)
+        self.assertNotIn("ICA took all", " ".join(out.cleaning))
+
+    def test_a_response_that_comes_with_blinks_stays(self):
+        names, lost, left = [*SIXTEEN, "Fz", "Cz", "Pz"], {0.0: [], 2.0: []}, []
+        at = lambda name: names.index(name)
+        for seed in range(24):
+            rng, x = np.random.default_rng(seed), fields(names, 124, seed=seed, sources=40, noise=0.3)
+            events = EventTable(2 + 3.0 * np.arange(40), labels=["target"] * 40)
+            wave = lambda t, width: np.exp(-((np.arange(x.shape[1]) / FS - t) ** 2) / (2 * width ** 2))
+            x[at("Pz")] += sum(9 * wave(t + 0.38, 0.07) for t in events.onsets)
+            # after most events, and now and then in between
+            when = [*(events.onsets + rng.normal(0.45, 0.05, 40))[rng.random(40) < 0.8], *rng.uniform(1, 122, 30)]
+            blinks = sum(150 * wave(t, 0.06) for t in when)
+            weights = {"Fp1": 1, "Fp2": 1, "Fz": 0.3, "Cz": 0.05, "Pz": 0.02}
+            dirty = x + np.outer([weights.get(n, 0.03) for n in names], blinks)
+            mean = lambda data, name, start, end: np.mean([
+                data[at(name), int((t + start) * FS):int((t + end) * FS)].mean() for t in events.onsets])
+            size = lambda data, name: mean(data, name, 0.3, 0.6) - mean(data, name, -0.2, 0.0)
+            for seconds in lost:
+                out = compute.correct_eyes(recording(dirty, names, events), response=seconds)
+                lost[seconds].append(size(out.data, "Pz") - size(x, "Pz"))
+            left.append((size(out.data, "Fz") - size(x, "Fz")) / (size(dirty, "Fz") - size(x, "Fz")))
+        # no bias over many recordings of a P3 of about 6 µV; a single one stays uncertain by about 0.7 µV
+        self.assertLess(abs(np.mean(lost[2.0])), 0.4, lost)
+        self.assertLess(abs(np.mean(lost[2.0])), abs(np.mean(lost[0.0])) / 2, lost)
+        self.assertLess(abs(np.mean(left)), 0.1, left)
+
+    def test_eye_correction_leaves_a_recording_without_blinks(self):
+        x = fields(SIXTEEN, 30)
+        out = compute.correct_eyes(recording(x, SIXTEEN))
+        np.testing.assert_array_equal(out.data, x)
+        self.assertIn("nothing changed", out.cleaning[0])
+        with self.assertRaisesRegex(ValueError, "None of the eye channels"):
+            compute.correct_eyes(recording(x, SIXTEEN), eog_channels=["EOG"])
+
     def test_an_empty_bad_channels_field_says_none(self):
         from eeg.ui.workbench.inspector import Inspector
         graph = Graph("Fields")
@@ -562,6 +610,46 @@ class BlockTests(unittest.TestCase):
         self.assertIn("none", shown["bad_channels"])
         self.assertNotIn("all", shown["bad_channels"])
         self.assertIn("all", shown["channels"])
+
+    def test_mains_set_to_the_other_frequency_is_said(self):
+        x = fields(CAP[:8], 30)
+        t = np.arange(x.shape[1]) / FS
+        in_europe = recording(x + 20 * np.sin(2 * np.pi * 50 * t), CAP[:8])
+        for wrong in (compute.filter_recording(in_europe, high=95.0, notch=60.0),
+                      compute.remove_mains(in_europe, mains=60.0)):
+            self.assertEqual(len(wrong.cleaning), 1)
+            self.assertIn("at 50 Hz, and 60 Hz is set here", wrong.cleaning[0])
+        self.assertIn("at 60 Hz", compute.remove_mains(
+            recording(x + 20 * np.sin(2 * np.pi * 60 * t), CAP[:8]), mains=50.0).cleaning[0])
+        silent = (compute.filter_recording(in_europe, high=95.0, notch=50.0),        # right
+                  compute.filter_recording(in_europe, high=40.0, notch=60.0),        # the low-pass takes it out
+                  compute.filter_recording(in_europe, high=95.0, notch=0.0),         # no notch asked for
+                  compute.filter_recording(in_europe, high=95.0, notch=60.0, notches=[50.0]),
+                  compute.remove_mains(recording(x, CAP[:8]), mains=60.0),           # no mains in it at all
+                  compute.remove_mains(recording(x[:, :500], CAP[:8]), mains=60.0))  # too short to tell
+        self.assertEqual([out.cleaning for out in silent], [[]] * len(silent))
+        gaps = in_europe.data.copy()
+        gaps[2, 3000:3100] = np.nan
+        self.assertEqual(clean.mains_elsewhere(gaps, FS, 60), 50.0)
+
+    def test_the_block_whose_mains_is_wrong_says_so_on_the_sheet(self):
+        from eeg.ui.workbench.page import WorkbenchPage
+        x = fields(CAP[:8], 30)
+        raw = recording(x + 20 * np.sin(2 * np.pi * 50 * np.arange(x.shape[1]) / FS), CAP[:8])
+        graph = Graph()
+        load, line, filt = graph.chain("load", ("line_noise", {"mains": 60.0}), ("filter", {"notch": 0.0}))
+        page = WorkbenchPage()
+        page.set_graph(graph)
+        keys = Runner(graph, page.cache).current_keys()
+        first = compute.remove_mains(raw, mains=60.0)
+        page.cache[keys[load]] = {"raw": raw}
+        page.cache[keys[line]] = {"raw": first}
+        page.cache[keys[filt]] = {"raw": compute.filter_recording(first, notch=0.0)}
+        page._refresh_states()
+        self.assertTrue(page._mains_wrong(graph, line, keys))
+        self.assertFalse(page._mains_wrong(graph, filt, keys))                       # said once, where it is set
+        page.modified = False
+        page.deleteLater()
 
     def test_results_say_what_was_cleaned(self):
         from eeg.ui.workbench.previews import preview, result_line
@@ -618,7 +706,8 @@ class ProfileTests(unittest.TestCase):
                     text = pipeline_report(graph, outputs).to_html()
                     self.assertIn("Literature profile", text)
                     self.assertIn(graph.source["doi"], text)
-                    self.assertIn("{}: ".format(CAP[9]), text)
+                    if "BEAPP" not in graph.name:       # it has no step that looks for bad channels
+                        self.assertIn("{}: ".format(CAP[9]), text)
 
 
 if __name__ == "__main__":

@@ -83,6 +83,17 @@ class RecordingTests(unittest.TestCase):
             with self.assertRaisesRegex(PipelineError, "old=new"):
                 ee.load(path=str(path), rename=["odour"])
 
+    def test_events_written_down_replace_those_of_the_file(self):
+        with scratch() as directory:
+            path, _ = brainvision(directory)
+            raw = ee.load(path=str(path), event_table=["12.5 | lemon", "2.5 | rose"], rename=["lemon=citrus"])
+            self.assertEqual(raw.events.labels, ["rose", "citrus"])          # in order of time
+            np.testing.assert_allclose(raw.events.onsets, [2.5, 12.5])
+            self.assertIn("written down", " ".join(raw.reading))
+            for wrong in ("rose", "2.5 |", "x | rose", "-1 | rose", "99999 | rose"):
+                with self.assertRaisesRegex(PipelineError, "seconds | label"):
+                    ee.load(path=str(path), event_table=[wrong])
+
     def test_a_trial_that_moved_is_left_out(self):
         with scratch() as directory:
             path, _ = brainvision(directory)

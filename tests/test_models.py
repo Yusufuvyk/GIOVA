@@ -285,6 +285,25 @@ class ClassifierTests(unittest.TestCase):
         scores = learn.cross_validate(x, y, learn.Model().then("select", k=10).then("lda"))
         self.assertFalse(scores.better_than_random)
 
+    def test_pca_is_scikit_learns_fitted_on_the_training_trials(self):
+        from sklearn.decomposition import PCA
+        rng = np.random.default_rng(8)
+        x = rng.normal(size=(40, 12)) @ rng.normal(size=(12, 12))
+        y = np.repeat(["a", "b"], 20)
+        for components in (0.9, 3, 3.0):
+            step = learn.STEPS["pca"](components=components).fit(x[:30], y[:30])
+            expected = PCA(components if components < 1 else 3, svd_solver="full").fit(x[:30])
+            np.testing.assert_allclose(step.transform(x[30:]), expected.transform(x[30:]), atol=1e-9)
+        # more asked for than there are: all of them, and a rank-deficient training set does not stop it
+        self.assertEqual(learn.STEPS["pca"](components=50).fit(x, y).transform(x).shape, (40, 12))
+        self.assertEqual(learn.STEPS["pca"](components=50).fit(x[:5], y[:5]).transform(x).shape, (40, 4))
+        for wrong in (0, -1, 1.5):
+            with self.assertRaisesRegex(ValueError, "PCA keeps"):
+                learn.STEPS["pca"](components=wrong)
+        scores = learn.cross_validate(rng.normal(size=(60, 200)), np.repeat(["a", "b"], 30),
+                                      learn.Model().then("standardize").then("pca").then("lda"))
+        self.assertFalse(scores.better_than_random)
+
     def test_model_order_is_checked(self):
         with self.assertRaisesRegex(ValueError, "after the classifier"):
             learn.Model().then("svm").then("standardize")

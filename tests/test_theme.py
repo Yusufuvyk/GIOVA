@@ -28,6 +28,28 @@ class ThemeTests(unittest.TestCase):
             QtCore.qInstallMessageHandler(previous)
         self.assertEqual([m for m in messages if "style" in m.lower() or "parse" in m.lower()], [])
 
+    def test_the_window_keeps_its_colours_while_a_report_is_drawn(self):
+        import pyqtgraph as pg
+        before, seen = theme._dark, []
+
+        class Window(QtWidgets.QWidget):
+            def event(self, event):
+                if event.type() == QtCore.QEvent.Type.User:
+                    seen.append((theme.is_dark(), theme.color("block")))
+                return super().event(event)
+
+        window = Window()
+        theme.set_theme("dark")
+        try:
+            with theme.paper():
+                QtCore.QCoreApplication.postEvent(window, QtCore.QEvent(QtCore.QEvent.Type.User))
+                theme.window_events()
+                self.assertFalse(theme.is_dark())                               # the report goes on, on white
+                self.assertEqual(pg.getConfigOption("background"), theme.PAPER["plot"])
+        finally:
+            theme._dark = before
+        self.assertEqual(seen, [(True, theme.DARK["block"])])
+
     def test_both_themes_parse_and_paper_is_always_light(self):
         import pyqtgraph as pg
         before = theme._dark

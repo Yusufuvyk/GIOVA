@@ -18,6 +18,8 @@ LICENCE_FILE = re.compile(r"(^|/)(LICEN[CS]E|COPYING|NOTICE|AUTHORS)[^/]*$", re.
 
 #: what is kept inside the program itself rather than installed as a package
 BUNDLED = [
+    ("MARA (its training data and head model products, packed)", "GPL-3.0-or-later", "https://github.com/irenne/MARA",
+     "eeg/pipeline/mara_data.py (header)"),
     ("Inter 4.1", "SIL Open Font License 1.1", "https://rsms.me/inter/", "eeg/ui/assets/fonts/Inter-OFL.txt"),
     ("JetBrains Mono 2.304", "SIL Open Font License 1.1", "https://www.jetbrains.com/lp/mono/",
      "eeg/ui/assets/fonts/JetBrainsMono-OFL.txt"),

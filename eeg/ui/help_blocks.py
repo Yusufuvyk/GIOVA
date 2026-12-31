@@ -18,16 +18,21 @@ SHOW_EXAMPLES = 3
 #: type -> other names the block goes by, for the Workbench's block search
 ALSO = {
     "load": "load open file import", "units": "scale microvolt", "channels": "pick electrodes montage",
-    "trial_channels": "pick electrodes", "bad_channels": "interpolate prep faster",
+    "trial_channels": "pick electrodes", "bad_channels": "interpolate prep faster happe",
     "reference": "average reference car laplacian mastoid prep", "filter": "bandpass band-pass highpass lowpass",
     "line_noise": "50 hz 60 hz mains cleanline prep", "resample": "resample decimate sampling rate",
-    "ica": "artifact artefact faster", "epochs": "segment cut trials",
+    "eye_correction": "blink eog regression gratton artifact artefact",
+    "ica": "artifact artefact faster mara happe beapp", "wavelet_ica": "wica happe artifact artefact denoise",
+    "rebuild_channels": "interpolate restore bad channels happe", "epochs": "segment cut trials",
     "clean_trials": "reject artifact artefact faster",
     "trial_reference": "average reference laplacian", "window": "crop cut", "trial_filter": "bandpass band-pass",
     "baseline": "erp demean", "psd": "spectrum power", "fft": "spectrum amplitude",
+    "multitaper": "spectrum power slepian dpss beapp", "itpc": "inter-trial phase coherence plv locking wavelet beapp",
     "band_power": "delta theta alpha mu beta gamma rhythm", "compare_windows": "t-test wilcoxon statistics alpha",
     "erd": "ers event-related desynchronization spectrogram stft wavelet morlet topography scalp map",
-    "standardize": "z-score normalize scale", "covariance": "riemann", "tangent": "riemann", "mdm": "riemann",
+    "standardize": "z-score normalize scale",
+    "pca": "principal component analysis reduce dimension",
+    "covariance": "riemann", "tangent": "riemann", "mdm": "riemann",
     "cross_validate": "accuracy score test kappa confusion", "forest": "tree", "knn": "nearest neighbours",
 }
 
@@ -96,13 +101,30 @@ BLOCKS = {
     "resample": ("Lowers the sampling rate by a whole factor, after an anti-alias low-pass.",
                  ["Long or many recordings: less memory and faster blocks after it."],
                  ["Raise the rate.", "Keep frequencies above half the new rate."]),
+    "eye_correction": ("Subtracts blinks from every channel, by how much of the eye signal reaches it.",
+                       ["Blinks before an ERP or ERD, also with few channels or blinks that follow the stimulus."],
+                       ["Keep EEG in the eye channels: little is left in Fp1 and Fp2.",
+                        "Remove muscle or a loose electrode: use ICA or Bad channels."]),
     "ica": ("Splits the recording into independent components and removes those that follow the eye channels.",
             ["Blinks and eye movements in the frontal channels.",
              "FASTER criteria: components unlike the rest in other ways too, such as a single loose electrode or "
-             "white noise."],
-            ["Clean muscle or movement artefacts reliably.",
-             "Work without EOG or frontal channels unless you name the components by hand.",
+             "white noise.",
+             "MARA: eye, muscle and loose-electrode components without any eye channel, as experts would pick them."],
+            ["Clean muscle or movement artefacts reliably by the eye channels.",
+             "Work without EOG or frontal channels unless you name the components by hand or use MARA.",
+             "Use MARA on a signal low-passed below 40 Hz: it reads the spectrum up to there.",
+             "Promise that the rhythm you look for stays: MARA can call most components of a recording artifacts. The "
+             "block says how many went.",
              "Be part of the cross-validation: it is fitted on the whole recording, test trials included."]),
+    "wavelet_ica": ("Splits the recording into independent components, finds in each what stands far above its noise, "
+                    "and subtracts that from the channels (wICA, as in HAPPE).",
+                    ["Recordings full of artifacts, before ICA with MARA: large ones are gone, so ICA finds the rest "
+                     "better.",
+                     "Artifacts mixed with EEG in one component: only the large waves go, the component stays."],
+                    ["Tell a large brain wave from an artifact: strong alpha or an epileptic spike is reduced too. "
+                     "Compare the spectra before and after.",
+                     "Work without a 1 Hz high-pass before it: slow drift stands out more than anything.",
+                     "Be part of the cross-validation: it is fitted on the whole recording, test trials included."]),
     # trials
     "epochs": ("Cuts the recording into trials: around events, from a trial table, from a labelled sequence, or "
                "every few seconds.",
@@ -122,6 +144,14 @@ BLOCKS = {
                       "Be part of the cross-validation: the z-scores are taken over all trials, test trials included, "
                       "without their conditions.",
                       "Go before Covariance on scm when it rebuilds channels: use oas or lwf."]),
+    "rebuild_channels": ("Puts the channels that Bad channels dropped back in their places, interpolated from the "
+                         "others.",
+                         ["Cleaning without the bad channels (ICA, trials) and still the full set for an average "
+                          "reference, a head map or a comparison between recordings.",
+                          "The order of HAPPE: bad channels out, everything else, then in again."],
+                         ["Add information: a rebuilt channel is a sum of its neighbours.",
+                          "Do anything when Bad channels interpolated them already, or found none.",
+                          "Go before Covariance on scm: use oas or lwf."]),
     "trial_reference": ("Re-references trials: to the mean of all channels, to the channels named, or to the four "
                         "nearest electrodes.",
                         ["An average reference after Clean trials, so a channel spoilt in one trial does not spread."],
@@ -156,6 +186,17 @@ BLOCKS = {
             ["Band power, peak frequencies, comparing conditions' spectra."],
             ["Show when power changes within a trial: use Time-frequency / ERD.",
              "Resolve finer than 1 / segment length (1 s: 1 Hz)."]),
+    "multitaper": ("Power spectral density of every whole trial (µV²/Hz), averaged over several tapers.",
+                   ["Short trials: a steady spectrum without cutting them into segments.", "Band power."],
+                   ["Show when power changes within a trial: use Time-frequency / ERD.",
+                    "Show a rhythm as one sharp line: every peak is as wide as the bandwidth."]),
+    "itpc": ("How alike the phase of a rhythm is across trials, at each time and frequency (inter-trial phase "
+             "coherence, 0 to 1).",
+             ["A response locked to the event: evoked potentials, steady-state responses, a phase reset.",
+              "Beside the ERD: power can fall without any locking, and the other way round."],
+             ["Compare conditions with different numbers of trials: fewer trials give a higher value by chance.",
+              "Show imagined movement well: its mu and beta changes are not locked in phase.",
+              "Be read near the ends of short trials: cut them longer and set Show from and to."]),
     "fft": ("Amplitude spectrum of every trial (µV), one FFT of the whole trial.",
             ["Seeing the amplitude of a rhythm, as teaching scripts compute it."],
             ["Feed Band power: band power integrates a density, so use Welch PSD."]),
@@ -201,6 +242,14 @@ BLOCKS = {
     "select": ("Keeps the features whose ANOVA F between conditions is largest on the training trials.",
                ["Many features and few trials."],
                ["Find features that only work together: each is judged alone."]),
+    "pca": ("Replaces the features by fewer, uncorrelated ones that carry most of their variance, learned on the "
+            "training trials.",
+            ["Many features that say nearly the same, such as band power of neighbouring channels, before LDA, SVM or "
+             "kNN."],
+            ["Know the conditions: what separates them can lie in a small component and be lost. Select features "
+             "looks at them.",
+             "Remove blinks: use ICA or Eye correction on the recording.",
+             "Treat features fairly that have different units: put Standardize before it."]),
     "mibif": ("Keeps the features with the most mutual information with the condition, with their CSP partners.",
               ["The FBCSP-MIBIF-NBPW method (Ang et al., 2012)."],
               ["Work on features other than FBCSP's."]),

@@ -28,8 +28,12 @@ MODES = (
                                "report.", "Ctrl+2"),
     (QUICK, "Quick analysis", "One recording with a ready profile, on the Workbench: spectra, features, "
                               "time-frequency, ERD.", "Ctrl+3"),
+    ("Anitta", "Anitta", "Ask for a figure or an analysis, and open its pipeline on the Workbench.", "Ctrl+6"),
+    ("Curator", "Curator library", "Recordings by subject: import, check, write notes, export.", "Ctrl+5"),
     ("Games", "Games", "The festival games, played on the live stream.", "Ctrl+4"),
 )
+#: mode cards beside each other
+ACROSS = 3
 TITLES = {name: title for name, title, _, _ in MODES}
 
 #: (key, title, what it opens) of the tasks Home offers
@@ -164,13 +168,14 @@ class HomePage(QtWidgets.QWidget):
         head.addStretch(1)
         column.addLayout(head)
 
-        modes = QtWidgets.QHBoxLayout()
+        modes = QtWidgets.QGridLayout()
         modes.setSpacing(12)
-        for name_, title, text, keys in MODES:
+        for i, (name_, title, text, keys) in enumerate(MODES):
             card = Card(title, text, keys, big=True)
             card.clicked.connect(lambda n=name_: self.choose(n))
             self.cards[name_] = card
-            modes.addWidget(card, 1)
+            modes.addWidget(card, i // ACROSS, i % ACROSS)
+            modes.setColumnStretch(i % ACROSS, 1)
         column.addLayout(modes)
 
         lower = QtWidgets.QHBoxLayout()
@@ -261,11 +266,14 @@ class HomePage(QtWidgets.QWidget):
         return name in self.cards and name not in self.hidden
 
     def show_games(self, shown):
+        self.show_card("Games", shown)
+
+    def show_card(self, name, shown):
         if shown:
-            self.hidden.discard("Games")
+            self.hidden.discard(name)
         else:
-            self.hidden.add("Games")
-        self.cards["Games"].setVisible(shown)
+            self.hidden.add(name)
+        self.cards[name].setVisible(shown)
 
     def showEvent(self, event):
         super().showEvent(event)

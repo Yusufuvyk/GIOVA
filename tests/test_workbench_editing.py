@@ -18,7 +18,7 @@ import numpy as np  # noqa: E402
 from pyqtgraph.Qt import QtCore, QtGui, QtTest, QtWidgets  # noqa: E402
 
 from eeg.core import epochs as ep  # noqa: E402
-from eeg.pipeline import REGISTRY, Graph, compute, templates  # noqa: E402
+from eeg.pipeline import REGISTRY, Graph, compute, literature, templates  # noqa: E402
 from eeg.pipeline.data import Epochs  # noqa: E402
 from eeg.ui.workbench import WorkbenchPage  # noqa: E402
 from eeg.ui.workbench import canvas as cv  # noqa: E402
@@ -40,6 +40,15 @@ def shape(graph, node_ids):
                    if w.source in order and w.target in order))
 
 
+def mouse(kind, canvas, point, button, buttons, modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
+    """One mouse event as Qt sends it to the sheet."""
+    view = canvas.viewport()
+    event = QtGui.QMouseEvent(kind, QtCore.QPointF(point), QtCore.QPointF(view.mapToGlobal(point)), button, buttons,
+                              modifiers)
+    {QtCore.QEvent.Type.MouseButtonPress: canvas.mousePressEvent, QtCore.QEvent.Type.MouseMove: canvas.mouseMoveEvent,
+     QtCore.QEvent.Type.MouseButtonRelease: canvas.mouseReleaseEvent}[kind](event)
+
+
 class EditingTests(unittest.TestCase):
     def setUp(self):
         self.page = WorkbenchPage()
@@ -54,6 +63,126 @@ class EditingTests(unittest.TestCase):
     def tearDown(self):
         self.page.modified = False
         self.page.close()
+
+    RIGHT = QtCore.Qt.MouseButton.RightButton
+
+    def right_drag(self, start, end, modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
+        kinds, none = QtCore.QEvent.Type, QtCore.Qt.MouseButton.NoButton
+        mouse(kinds.MouseButtonPress, self.canvas, start, self.RIGHT, self.RIGHT, modifiers)
+        for k in (0.3, 1.0):
+            here = start + QtCore.QPoint(int((end - start).x() * k), int((end - start).y() * k))
+            mouse(kinds.MouseMove, self.canvas, here, none, self.RIGHT, modifiers)
+        mouse(kinds.MouseButtonRelease, self.canvas, end, self.RIGHT, none, modifiers)
+
+    def menus(self, reason=QtGui.QContextMenuEvent.Reason.Mouse, at=QtCore.QPoint(5, 5)):
+        """How many menus a context-menu event opens."""
+        shown = []
+        self.canvas.open_menu = lambda *a: shown.append(a)
+        self.canvas.contextMenuEvent(QtGui.QContextMenuEvent(reason, at, self.canvas.mapToGlobal(at)))
+        return len(shown)
+
+    def test_the_right_button_dragged_selects_and_clicked_opens_the_menu(self):
+        cards = [self.canvas.cards[n] for n in ("load1", "filter1")]
+        box = [self.canvas.mapFromScene(c.sceneBoundingRect()).boundingRect() for c in cards]
+        start, end = box[0].topLeft() - QtCore.QPoint(12, 12), box[1].center()
+        before = {n: c.pos() for n, c in self.canvas.cards.items()}
+        view = self.canvas.view_state()
+        self.right_drag(start, end)
+        self.assertEqual(set(self.canvas.selected_blocks()), {"load1", "filter1"})
+        self.assertEqual(self.menus(), 0)                       # its release opens no menu
+        self.assertEqual({n: c.pos() for n, c in self.canvas.cards.items()}, before)
+        self.assertEqual(self.canvas.view_state(), view)        # neither blocks nor the sheet moved
+        lda = self.canvas.mapFromScene(self.canvas.cards["lda1"].sceneBoundingRect()).boundingRect()
+        self.right_drag(lda.topLeft() - QtCore.QPoint(8, 8), lda.center(), CTRL)
+        self.assertEqual(set(self.canvas.selected_blocks()), {"load1", "filter1", "lda1"})   # Ctrl adds
+        # a press and release in place: the menu, and the selection it is for is kept
+        here = box[0].center()
+        self.right_drag(here, here)
+        self.assertEqual(self.menus(at=here), 1)
+        self.assertEqual(set(self.canvas.selected_blocks()), {"load1", "filter1", "lda1"})
+        self.assertEqual(self.menus(QtGui.QContextMenuEvent.Reason.Keyboard), 1)
+
+    def test_where_the_menu_is_asked_for_at_the_press_it_waits_for_the_release(self):
+        kinds, none = QtCore.QEvent.Type, QtCore.Qt.MouseButton.NoButton
+        for drag, menus in ((60, 0), (0, 1)):                   # Linux: press, menu event, move, release
+            here = QtCore.QPoint(30, 30)
+            mouse(kinds.MouseButtonPress, self.canvas, here, self.RIGHT, self.RIGHT)
+            self.assertEqual(self.menus(at=here), 0)
+            end = here + QtCore.QPoint(drag, drag)
+            mouse(kinds.MouseMove, self.canvas, end, none, self.RIGHT)
+            shown = []
+            self.canvas.open_menu = lambda *a: shown.append(a)
+            mouse(kinds.MouseButtonRelease, self.canvas, end, self.RIGHT, none)
+            self.assertEqual(len(shown), menus)
+
+    def test_a_long_pipeline_stands_in_lines_and_tidy_up_places_blocks_anew(self):
+        faster = literature.faster()
+        order = faster.order()
+        places = {n: faster.nodes[n].position for n in order}
+        lines = sorted({y for _, y in places.values()})
+        self.assertEqual(len(lines), 2)
+        # ten blocks: broken where the recording is cut into trials
+        self.assertEqual(faster.nodes[next(n for n in order if places[n][1] == lines[1])].type, "epochs")
+        self.assertEqual(templates.csp_lda().nodes["load1"].position[1],
+                         templates.csp_lda().nodes["cross_validate1"].position[1])        # short ones: one line
+        self.page.resize(2100, 900)                                  # five blocks or more fit side by side
+        self.page.set_graph(faster)
+        app.processEvents()
+        canvas = self.canvas
+        for n, k in zip(order, range(20)):                           # one long tail, as it was before
+            canvas.cards[n].setPos(220 * k, 40)
+        canvas.moved.emit()
+        tail = {n: canvas.graph.nodes[n].position for n in order}
+        wired = wires(canvas.graph)
+        self.key(QtCore.Qt.Key.Key_T, QtCore.Qt.KeyboardModifier.NoModifier)
+        tidied = {n: canvas.graph.nodes[n].position for n in order}
+        self.assertEqual(len({y for _, y in tidied.values()}), 2)
+        self.assertEqual({n: (c.pos().x(), c.pos().y()) for n, c in canvas.cards.items()}, tidied)
+        self.assertEqual(wires(canvas.graph), wired)
+        boxes = [c.sceneBoundingRect() for c in canvas.cards.values()]
+        self.assertFalse(any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[:i]))
+        # the wire to the next line passes no block
+        back = [w for w in canvas.scene().items() if isinstance(w, cv.WireItem)
+                and w.target.scenePos().x() < w.source.scenePos().x()]
+        self.assertEqual(len(back), 1)
+        for card in canvas.cards.values():
+            body = QtCore.QRectF(card.pos(), QtCore.QSizeF(cv.WIDTH, card.height)).adjusted(1, 1, -1, -1)
+            self.assertFalse(any(body.contains(back[0].path().pointAtPercent(k / 400)) for k in range(401)))
+        self.assertFalse(canvas.tidy())                              # tidy already: nothing to do, nothing to undo
+        canvas.undo()
+        self.assertEqual({n: canvas.graph.nodes[n].position for n in order}, tail)
+        canvas.select_blocks(order[3:5])                             # two selected: only those
+        canvas.cards[order[4]].setPos(900, 700)
+        canvas.moved.emit()
+        self.assertTrue(canvas.tidy())
+        self.assertEqual(canvas.graph.nodes[order[4]].position, (tail[order[3]][0] + 220, 40))
+        self.assertEqual(canvas.graph.nodes[order[5]].position, tail[order[5]])
+
+    def test_lines_break_where_the_data_change_and_hold_every_column(self):
+        from eeg.pipeline.graph import _lines
+        for n in range(1, 40):
+            for per_line in (1, 4, 6):
+                lines = _lines(["raw"] * (n // 2) + ["epochs"] * (n - n // 2), per_line)
+                self.assertEqual([k for a, b in lines for k in range(a, b)], list(range(n)))
+                self.assertTrue(all(0 < b - a <= per_line for a, b in lines))
+                self.assertEqual(len(lines), -(-n // per_line))
+        self.assertEqual(_lines(["raw"] * 3 + ["epochs"] * 5, 6), [(0, 3), (3, 8)])
+
+    def test_a_result_no_block_takes_is_a_ring_and_draws_no_wire(self):
+        ica = self.canvas.add_block("ica")
+        cleaned, components = self.canvas.cards[ica].outputs
+        self.assertFalse(cleaned.only_shown)
+        self.assertTrue(components.only_shown)
+        self.assertIn("No block takes it", components.toolTip())
+        said = []
+        self.canvas.message.connect(said.append)
+        self.canvas.fit()
+        point = self.canvas.mapFromScene(components.scenePos())
+        left = QtCore.Qt.MouseButton.LeftButton
+        mouse(QtCore.QEvent.Type.MouseButtonPress, self.canvas, point, left, left)
+        self.assertIsNone(self.canvas._drag)
+        self.assertEqual(self.canvas.selected_blocks(), [ica])
+        self.assertIn("look at", said[-1])
 
     def key(self, key, modifiers=CTRL):
         QtTest.QTest.keyClick(self.canvas, key, modifiers)

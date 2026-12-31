@@ -96,7 +96,7 @@ class SettingsDialogTests(unittest.TestCase):
         try:
             dialog = window.open_settings("Monitor")
             self.assertEqual([dialog.categories.item(i).text() for i in range(dialog.categories.count())],
-                             ["Recording", "Interface", "Graphs", "Monitor", "Files", "OpenBCI boards",
+                             ["Recording", "Interface", "Graphs", "Monitor", "Files", "Obsidian", "OpenBCI boards",
                               "Advanced"])
             self.assertEqual(dialog.categories.currentItem().text(), "Monitor")
             # The thresholds are the Monitor's own widgets, not copies.
@@ -123,11 +123,11 @@ class SettingsDialogTests(unittest.TestCase):
 
     def test_settings_show_the_pages_of_the_mode_they_are_opened_from(self):
         from eeg.ui.settings_dialog import SettingsDialog
-        every = ["Recording", "Interface", "Graphs", "Monitor", "Files", "OpenBCI boards", "Advanced"]
+        every = ["Recording", "Interface", "Graphs", "Monitor", "Files", "Obsidian", "OpenBCI boards", "Advanced"]
         dialog = SettingsDialog(pages=[(name, QtWidgets.QLabel(name)) for name in every])
         try:
             dialog.open_at(mode="Workbench")
-            self.assertEqual(dialog.names(shown_only=True), ["Interface", "Advanced"])
+            self.assertEqual(dialog.names(shown_only=True), ["Interface", "Obsidian", "Advanced"])
             self.assertEqual(dialog.windowTitle(), "Settings · Workbench")
             self.assertEqual(dialog.categories.currentItem().text(), "Interface")   # a page that is shown
             self.assertTrue(dialog.show_all.isVisibleTo(dialog))
@@ -137,8 +137,8 @@ class SettingsDialogTests(unittest.TestCase):
             dialog.open_at(mode="Games")
             self.assertEqual(dialog.names(shown_only=True),
                              ["Recording", "Interface", "Monitor", "OpenBCI boards", "Advanced"])
-            dialog.open_at(mode="Monitor")
-            self.assertEqual(dialog.names(shown_only=True), every)
+            dialog.open_at(mode="Monitor")                               # reports are the Workbench's
+            self.assertEqual(dialog.names(shown_only=True), [name for name in every if name != "Obsidian"])
             dialog.open_at(mode="Home")                                  # the main menu: every page
             self.assertEqual(dialog.names(shown_only=True), every)
             self.assertEqual(dialog.windowTitle(), "Settings")

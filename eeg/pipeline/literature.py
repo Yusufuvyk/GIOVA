@@ -192,8 +192,9 @@ def faster(path="", condition=CHO2017_IMAGERY):
                                     "The first reference is Fz, FASTER's default for its cap: name another channel "
                                     "when the recording has no Fz.",
                                     "The average reference is taken after ICA; FASTER takes it before.",
-                                    "ICA: FastICA with the components that explain 99% of the variance; FASTER uses "
-                                    "extended Infomax and a number of components set by the length of the data.",
+                                    "ICA: FastICA with the components that explain 99% of the variance, or all of them "
+                                    "when those are fewer than 11; FASTER uses extended Infomax and a number of "
+                                    "components set by the length of the data.",
                                     "The frontal electrodes Fp1 and Fp2 stand in for EOG channels when there are none.",
                                     "The spectral slope is taken within 5 Hz of the low-pass, as FASTER does for a "
                                     "signal filtered before it; for its own filter the band is narrower.",
@@ -216,11 +217,164 @@ def faster(path="", condition=CHO2017_IMAGERY):
 #: The high cut FASTER filters at unless told otherwise (Hz).
 FASTER_LOWPASS = 95.0
 
+#: MARA and wavelet ICA in HAPPE and BEAPP: every independent channel its component, on the signal as it comes
+MARA_ICA = {"find": "MARA", "components": 0.0, "method": "extended infomax", "fit_highpass": 0.0}
+
+
+def happe(path="", condition=CHO2017_IMAGERY):
+    graph = Graph("Gabard-Durnam 2018 · HAPPE",
+                  "HAPPE 1.0. Cleans recordings full of artifacts: bad channels out, what stands out of independent "
+                  "components subtracted (wavelet ICA), components MARA calls artifacts removed; then trials, and the "
+                  "channels back in.",
+                  dict(id="Cleaning/GabardDurnam2018/HAPPE",
+                       citation="Gabard-Durnam LJ, Mendez Leal AS, Wilkinson CL, Levin AR (2018). The Harvard "
+                                "Automated Processing Pipeline for Electroencephalography (HAPPE): standardized "
+                                "processing software for developmental and high-artifact data. Front Neurosci 12:97.",
+                       doi="10.3389/fnins.2018.00097",
+                       status="compared step by step with HAPPE 1.0's own functions in MATLAB, on recordings of "
+                              "Dreyer et al. (2023) and Cho et al. (2017), each step given the same input: the same "
+                              "bad channels, the same wavelet part of a component (within 0.001%), MARA's "
+                              "probabilities within 0.002 and the same components out, the same channels in the same "
+                              "trials. ICA finds its own solution, so a borderline component can be judged "
+                              "differently from one run to another",
+                       adaptations=["This is version 1.0, the one of the 2018 paper. HAPPE 4 is another method: "
+                                    "by default it thresholds wavelets on the channels, without ICA or MARA, and "
+                                    "it finds bad channels by other rules. Name the version when you report results.",
+                                    "Mains is set to 60 Hz, as in the paper; set 50 Hz for Europe.",
+                                    "The high-pass is 1 Hz; HAPPE also cuts above 249 Hz when the recording has 500 Hz "
+                                    "or more, which leaves what every step here reads as it is.",
+                                    "Mains is fitted at every harmonic, whether or not it is significant; HAPPE's "
+                                    "CleanLine tests mains and its second harmonic (p < 0.01).",
+                                    "Extended infomax is solved by a quasi-Newton method (Ablin et al., 2018), not by "
+                                    "EEGLAB's runica: the same likelihood, minutes faster.",
+                                    "Channels are put back by spherical splines as in MNE-Python. EEGLAB 14 takes "
+                                    "fewer terms and another distance, so a rebuilt channel differs from its (r 0.91 "
+                                    "to 0.97); neither is nearer to the true signal by much.",
+                                    "Every channel read takes part; HAPPE keeps a list of 10-20 channels chosen for "
+                                    "the recording.",
+                                    "At least 11 channels: nothing stands 3 standard deviations apart among fewer.",
+                                    "Segments are not rejected by amplitude or joint probability, which HAPPE offers "
+                                    "as a choice: add Clean trials, or a limit in Epochs.",
+                                    "Trials from 0.5 s before to 3 s after Cho et al. (2017)'s cue: set your own."]))
+    graph.chain(("load", {"path": path, "condition": condition}),
+                ("filter", {"low": 1.0, "high": 0.0, "notch": 0.0, "design": "fir"}), ("line_noise", {"mains": 60.0}),
+                ("bad_channels", {"find": "HAPPE criteria", "action": "drop"}), "wavelet_ica", ("ica", dict(MARA_ICA)),
+                ("epochs", {"tmin": CUE - 0.5, "tmax": CUE + 3.0}), ("clean_trials", {"reject": False, "repair": True}),
+                "rebuild_channels", "trial_reference")
+    return _cleaning(graph)
+
+
+def beapp(path="", condition=CHO2017_IMAGERY):
+    graph = Graph("Levin 2018 · BEAPP",
+                  "Cleans with ICA and MARA, takes the average reference, cuts trials, and gives their power spectrum "
+                  "and phase locking.",
+                  dict(id="Cleaning/Levin2018/BEAPP",
+                       citation="Levin AR, Mendez Leal AS, Gabard-Durnam LJ, O'Leary HM (2018). BEAPP: The Batch "
+                                "Electroencephalography Automated Processing Platform. Front Neurosci 12:513.",
+                       doi="10.3389/fnins.2018.00513",
+                       status="compared with BEAPP's own functions in MATLAB, on recordings of Dreyer et al. (2023) "
+                              "and Cho et al. (2017), from the same trials: phase locking follows BEAPP's (r 0.99, "
+                              "the same mean), and the spectrum is MATLAB's multitaper spectrum for the same tapers "
+                              "and weights. MARA's probabilities are within 0.002 for the same components",
+                       adaptations=["BEAPP is a platform whose steps the user switches on: these are band-pass, mains, "
+                                    "ICA with MARA, average reference, segments, spectrum and phase locking. PREP is "
+                                    "in GIOVA's library on its own; FOOOF, phase-amplitude coupling, bycycle, REST "
+                                    "and the Kalman detrending are not in GIOVA.",
+                                    "Mains is set to 60 Hz, as in the paper; set 50 Hz for Europe.",
+                                    "Mains is fitted at every harmonic, whether or not it is significant; CleanLine "
+                                    "tests it first.",
+                                    "Extended infomax is solved by a quasi-Newton method (Ablin et al., 2018), not by "
+                                    "EEGLAB's runica: the same likelihood, minutes faster.",
+                                    "The spectrum takes 7 tapers weighted by how little they leak; BEAPP takes 3 and "
+                                    "weights them anew at every frequency. Band power agrees within 6% at the "
+                                    "median; one channel in one trial can differ up to 1.8 times.",
+                                    "BEAPP's change of power over time (ERSP, dB) is the Time-frequency / ERD block, "
+                                    "in %: add it after Epochs.",
+                                    "Trials from 1 s before to 4 s after Cho et al. (2017)'s cue: set your own."]))
+    *_, epochs, _spectrum = graph.chain(
+        ("load", {"path": path, "condition": condition}),
+        ("filter", {"low": 1.0, "high": 100.0, "notch": 0.0, "design": "fir"}), ("line_noise", {"mains": 60.0}),
+        ("ica", dict(MARA_ICA)), "reference", ("epochs", {"tmin": CUE - 1.0, "tmax": CUE + 4.0}), "multitaper")
+    phase = graph.add("itpc", {"channels": []})
+    graph.connect(epochs, "epochs", phase, "epochs")
+    return _cleaning(graph)
+
+
 #: title -> builder(path="", condition=...): recordings or trials cleaned, for any analysis after them.
 #: They end in clean data, not in a score, so Compare does not offer them.
-CLEANING = {"Bigdely-Shamlo 2015 · PREP": prep, "Nolan 2010 · FASTER": faster}
+CLEANING = {"Bigdely-Shamlo 2015 · PREP": prep, "Nolan 2010 · FASTER": faster,
+            "Gabard-Durnam 2018 · HAPPE": happe, "Levin 2018 · BEAPP": beapp}
 
 #: title -> builder(path="", condition=...), as templates.TEMPLATES
 LIBRARY = {"Barachant 2012 · MDRM (Riemannian MDM)": mdrm,
            "Lotte & Guan 2011 · TRCSP + LDA": trcsp_lda,
            "Ang 2012 · FBCSP-MIBIF-NBPW": fbcsp}
+
+
+NO_CLEANING = "No cleaning"
+#: Trials are cut this much longer on each side (s), band-passed on their own, and cut back: a filter's edge falls
+#: outside what is analysed.
+MARGIN = 0.5
+
+
+def judged(title, like=None, mains=60.0):
+    """A cleaning pipeline of CLEANING (or NO_CLEANING) followed by one and the same decoder, for Compare: each trial
+    band-passed 8-30 Hz, CSP (6 filters), shrinkage LDA, 5 folds. Which cleaning serves decoding is then all that
+    differs. like: a pipeline whose file, events, trial window and CSP filters to use, instead of Cho et al. (2017)'s
+    and six filters."""
+    csp = {"n_components": 6}
+    load, cut, units = {}, {"tmin": CUE + WINDOW[0], "tmax": CUE + WINDOW[1]}, []
+    if like is not None:
+        csp = next((like.params(n) for n in like.sources("csp")), csp)
+        for name in like.order():
+            kind = like.nodes[name].type
+            if kind == "load" and not load:
+                load = like.params(name)
+            elif kind == "units" and not units:
+                units = [like.params(name)]
+            elif kind == "epochs":
+                cut = like.params(name)
+                break
+    start, end = cut["tmin"], cut["tmax"]
+    cut = {**cut, "tmin": start - MARGIN, "tmax": end + MARGIN, "reject_uv": 0.0}
+    if title == NO_CLEANING:
+        graph = Graph(NO_CLEANING)
+        last = graph.add("load")
+    else:
+        graph = CLEANING[title]()
+        for name in [n for n in graph.nodes if graph.nodes[n].type in ("multitaper", "itpc")]:
+            graph.remove(name)
+        last = graph.order()[-1]
+    first = graph.sources("load")[0]
+    graph.set(first, **(load or {"condition": CHO2017_IMAGERY}))
+    if units:
+        unit = graph.add("units", units[0])
+        wires = [w for w in graph.wires if w.source == first]
+        for wire in wires:
+            graph.connect(unit, "raw", wire.target, wire.input)
+        graph.connect(first, "raw", unit, "raw")
+        last = unit if last == first else last
+    for name, node in list(graph.nodes.items()):
+        if node.type == "line_noise":
+            graph.set(name, mains=mains)
+        elif node.type == "filter" and graph.params(name)["notch"]:
+            graph.set(name, notch=mains)
+        elif node.type == "epochs":
+            graph.set(name, **cut)
+        elif node.type == "baseline":
+            graph.set(name, start=start - MARGIN, end=start)
+    if not graph.sources("epochs"):
+        trials = graph.add("epochs", cut)
+        graph.connect(last, "raw", trials, "raw")
+        last = trials
+    band, window = graph.chain(("trial_filter", {"low": 8.0, "high": 30.0, "notch": 0.0}),
+                               ("window", {"start": start, "end": end}))
+    graph.connect(last, "epochs", band, "epochs")
+    _, model = graph.chain(("csp", csp), "lda")
+    cv = graph.add("cross_validate")
+    graph.connect(window, "epochs", cv, "data")
+    graph.connect(model, "model", cv, "model")
+    graph.name = title.split(" · ")[-1]          # short: it heads a column in Compare
+    graph.description = "{}, then for every method the same: trials band-passed 8-30 Hz, CSP, LDA.".format(
+        "The recording as it is" if title == NO_CLEANING else "Cleaned as " + title)
+    return graph.arrange()

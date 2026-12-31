@@ -207,6 +207,21 @@ class UnitsTests(unittest.TestCase):
 
 
 class ReportFormatTests(unittest.TestCase):
+    def test_drawing_the_sheet_leaves_the_block_selected_and_tells_nobody(self):
+        """The settings beside the sheet were built anew in the middle of a report: white, in a dark window."""
+        from eeg.ui.workbench.canvas import Canvas
+        from eeg.ui.workbench.report import scene_image
+        canvas = Canvas()
+        canvas.set_graph(templates.csp_lda())
+        node = next(iter(canvas.graph.nodes))
+        canvas.select(node)
+        heard = []
+        canvas.scene().selectionChanged.connect(lambda: heard.append(1))
+        self.assertFalse(scene_image(canvas).isNull())
+        app.processEvents()
+        self.assertEqual(heard, [])
+        self.assertTrue(canvas.cards[node].isSelected())
+
     def test_pdf_word_html_and_figures(self):
         from eeg.ui.workbench import WorkbenchPage
         from eeg.ui.workbench.report import FIGURE_WIDTH, pipeline_report

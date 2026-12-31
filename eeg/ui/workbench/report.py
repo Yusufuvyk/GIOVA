@@ -1,4 +1,4 @@
-"""Reports: what a pipeline did and found, as one HTML file or a PDF.
+"""Reports: what a pipeline did and found, as one HTML file, a PDF, a Word document or a Markdown note.
 
 A report holds the pipeline as drawn on the sheet, the methods paragraph
 built from every block's own sentence, each block's result with the same
@@ -15,24 +15,26 @@ import html
 import json
 from pathlib import Path
 import platform
+from urllib.parse import quote
 
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from ... import NAME, VERSION
+from ...core import obsidian
 from ...pipeline import block
 from ...pipeline.batch import score_nodes
 from ...pipeline import provenance
 from ...pipeline.data import Contrast
 from ...pipeline.learn import APPROXIMATE, Scores
 from .previews import CHANNEL_COLORS, picture, preview, result_line
-from ..theme import for_paper, paper, plot_background
+from ..theme import for_paper, paper, plot_background, window_events
 
 #: Width of a figure in the report, in screen pixels (each drawn at twice that for sharpness).
 FIGURE_WIDTH = 940
 #: The formats a report is saved in, as a file dialog lists them; the first is the default.
-FORMATS = "PDF (*.pdf);;Word (*.docx);;Web page (*.html);;Figures only, PNG (*.png)"
+FORMATS = "PDF (*.pdf);;Word (*.docx);;Web page (*.html);;Markdown (*.md);;Figures only, PNG (*.png)"
 
 #: The papers a block's method rests on.
 REFERENCES = {
@@ -46,6 +48,8 @@ REFERENCES = {
            "J Multivar Anal 88(2):365-411.",
     "tangent": "Barachant A, Bonnet S, Congedo M, Jutten C (2012). Multiclass brain-computer interface "
                "classification by Riemannian geometry. IEEE Trans Biomed Eng 59(4):920-928.",
+    "pca": "Jolliffe IT, Cadima J (2016). Principal component analysis: a review and recent developments. Philos "
+           "Trans A 374(2065):20150202.",
     "forest": "Breiman L (2001). Random forests. Mach Learn 45(1):5-32.",
     "sklearn": "Pedregosa F et al. (2011). Scikit-learn: machine learning in Python. J Mach Learn Res "
                "12:2825-2830.",
@@ -65,6 +69,18 @@ REFERENCES = {
             "preprocessing for large-scale EEG analysis. Front Neuroinform 9:16.",
     "faster": "Nolan H, Whelan R, Reilly RB (2010). FASTER: Fully Automated Statistical Thresholding for EEG "
               "artifact Rejection. J Neurosci Methods 192(1):152-162.",
+    "happe": "Gabard-Durnam LJ, Mendez Leal AS, Wilkinson CL, Levin AR (2018). The Harvard Automated Processing "
+             "Pipeline for Electroencephalography (HAPPE): standardized processing software for developmental and "
+             "high-artifact data. Front Neurosci 12:97.",
+    "mara": "Winkler I, Haufe S, Tangermann M (2011). Automatic classification of artifactual ICA-components for "
+            "artifact removal in EEG signals. Behav Brain Funct 7:30.",
+    "wica": "Castellanos NP, Makarov VA (2006). Recovering EEG brain signals: artifact suppression with wavelet "
+            "enhanced independent component analysis. J Neurosci Methods 158(2):300-312.",
+    "infomax": "Lee TW, Girolami M, Sejnowski TJ (1999). Independent component analysis using an extended infomax "
+               "algorithm for mixed subgaussian and supergaussian sources. Neural Comput 11(2):417-441.",
+    "multitaper": "Thomson DJ (1982). Spectrum estimation and harmonic analysis. Proc IEEE 70(9):1055-1096.",
+    "itpc": "Tallon-Baudry C, Bertrand O, Delpuech C, Pernier J (1996). Stimulus specificity of phase-locked and "
+            "non-phase-locked 40 Hz visual responses in human. J Neurosci 16(13):4240-4249.",
     "mne": "Gramfort A et al. (2013). MEG and EEG data analysis with MNE-Python. Front Neurosci 7:267.",
     "fastica": "Hyvärinen A (1999). Fast and robust fixed-point algorithms for independent component analysis. "
                "IEEE Trans Neural Netw 10(3):626-634.",
@@ -88,12 +104,22 @@ def references(graphs):
                 keys.add("tangent")
             if node.type in ("filter_bank", "mibif", "nbpw"):
                 keys.add("fbcsp")
-            if node.type in ("svm", "logistic", "knn", "forest", "select"):
+            if node.type in ("svm", "logistic", "knn", "forest", "select", "pca"):
                 keys.add("sklearn")
             if node.type == "filter" and params.get("design") == "fir":
                 keys |= {"fir", "mne"}
+            if node.type in ("ica", "wavelet_ica") and params.get("method") == "extended infomax":
+                keys.add("infomax")
+            if node.type in ("multitaper", "itpc"):
+                keys.add("mne")
+            if node.type == "wavelet_ica":
+                keys |= {"mne", "wica", "happe"}
+            if params.get("find") == "HAPPE criteria":
+                keys.add("happe")
             if node.type == "ica":
                 keys.add("mne")
+                if params.get("find") == "MARA":
+                    keys.add("mara")
                 if params.get("method") == "fastica":
                     keys.add("fastica")
             if node.type == "reference" and params.get("mode") == "laplacian":
@@ -114,7 +140,7 @@ def versions():
     import mne
     import scipy
     import sklearn
-    rows = [("GIOVA", "v3"), ("Python", platform.python_version()), ("NumPy", np.__version__),
+    rows = [("GIOVA", VERSION), ("Python", platform.python_version()), ("NumPy", np.__version__),
             ("SciPy", scipy.__version__), ("MNE-Python", mne.__version__), ("scikit-learn", sklearn.__version__)]
     try:
         import pyriemann
@@ -133,9 +159,9 @@ def prepare(widget, width=FIGURE_WIDTH):
     widget.setAttribute(QtCore.Qt.WidgetAttribute.WA_DontShowOnScreen, True)
     widget.resize(width, max(widget.sizeHint().height(), 120))
     widget.show()
-    QtWidgets.QApplication.processEvents()
+    window_events()
     widget.resize(width, max(widget.sizeHint().height(), 120))
-    QtWidgets.QApplication.processEvents()
+    window_events()
     return widget
 
 
@@ -158,7 +184,7 @@ def ask_path(parent, suggested):
     if not path:
         return None
     path = Path(path)
-    if path.suffix.lower() not in (".pdf", ".docx", ".html", ".png"):
+    if path.suffix.lower() not in (".pdf", ".docx", ".html", ".md", ".png"):
         found = chosen[chosen.find("*.") + 1:chosen.find(")")] if "*." in chosen else ".pdf"
         path = path.with_name(path.name + found)
     return path
@@ -193,20 +219,24 @@ def scene_image(canvas):
     painter = QtGui.QPainter(image)
     painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
     selected = scene.selectedItems()
-    scene.clearSelection()
-    # the squared paper is the view's, not the scene's: rendering the scene leaves it out
-    scene.render(painter, QtCore.QRectF(image.rect()), box)
-    for item in selected:
-        item.setSelected(True)
+    # told of nothing: the settings beside the sheet would be built anew, in the report's colours
+    with QtCore.QSignalBlocker(scene):
+        scene.clearSelection()
+        # the squared paper is the view's, not the scene's: rendering the scene leaves it out
+        scene.render(painter, QtCore.QRectF(image.rect()), box)
+        for item in selected:
+            item.setSelected(True)
     painter.end()
     return image
 
 
 class Report:
-    """Headings, paragraphs, tables and images, written out as HTML or PDF."""
+    """Headings, paragraphs, tables and images, written out in any of FORMATS."""
 
     def __init__(self, title):
         self.title = title
+        #: what the report is about, for the properties of a note: name -> value
+        self.facts = {}
         self.parts = []          # ("h2"|"h3"|"p"|"note"|"table"|"image"|"pre", content)
         self.images = []
 
@@ -296,6 +326,52 @@ class Report:
         return write_docx(path, self.title, self.parts, [(_png(image), _shown_width(image), image.height() /
                                                           max(image.devicePixelRatio(), 1.0)) for image in self.images])
 
+    def to_markdown(self, source):
+        """The report in Markdown; `source(index, image)`: the address of an image."""
+        out = ["# " + obsidian.text(self.title)]
+        listed = False                                      # a row of "· …" lines is one list
+        for kind, content in self.parts:
+            item = kind in ("p", "note") and content.startswith("· ")
+            if item:
+                block_text = "- " + " ".join(obsidian.text(content[2:]).split("\n"))
+            elif kind in ("h2", "h3"):
+                block_text = "#" * int(kind[1]) + " " + obsidian.text(content)
+            elif kind in ("p", "note"):
+                block_text = obsidian.text(content)
+            elif kind == "pre":
+                block_text = obsidian.fenced(content)
+            elif kind == "table":
+                header, rows = content
+                lines = [header, ["---"] * len(header)] + list(rows)
+                block_text = "\n".join("| {} |".format(" | ".join(c if k == 1 else obsidian.cell(c) for c in line))
+                                       for k, line in enumerate(lines))
+            else:
+                index, _width = content
+                block_text = "![Figure {}]({})".format(index + 1, source(index, self.images[index]))
+            if item and listed:
+                out[-1] += "\n" + block_text
+            elif block_text:
+                out.append(block_text)
+            listed = item
+        return "\n\n".join(out) + "\n"
+
+    def save_markdown(self, path, properties=False):
+        """A Markdown note, its figures as PNG in the folder `images` beside it. properties: what the report is about
+        at the top of the note, where Obsidian searches and sorts by it."""
+        path = Path(path)
+
+        def beside(index, image):
+            target = path.parent / "images" / "{} {:02d}.png".format(path.stem, index + 1)
+            target.parent.mkdir(exist_ok=True)
+            if not image.save(str(target), "PNG"):
+                raise OSError("{} could not be written".format(target))
+            return "images/" + quote(target.name)
+        words = self.to_markdown(beside)
+        if properties:
+            words = obsidian.front_matter({"title": self.title, **self.facts}) + "\n\n" + words
+        path.write_text(words, encoding="utf-8", newline="\n")
+        return path
+
     def save_figures(self, path):
         """Only the figures, one PNG each: `path` without its .png, then _01, _02…; returns their paths."""
         path = Path(path)
@@ -313,6 +389,8 @@ class Report:
             return self.save_pdf(path)
         if suffix == ".docx":
             return self.save_docx(path)
+        if suffix == ".md":
+            return self.save_markdown(path)
         if suffix == ".png":
             return self.save_figures(path)
         return self.save_html(path)
@@ -364,11 +442,17 @@ def _handling(report, handled):
             report.table(("Trial", "Condition", "Reason"), rows)
 
 
+#: What the percentages of "Before and after cleaning" are
+CHANGE_NOTE = ("Changed by: the rms of what the step took off or added, as a share of the channel's own rms before "
+               "it. Filters are not listed: slow drifts are far larger than the EEG, so a high-pass changes nearly all "
+               "of any recording. A large change is no fault and a small one no proof that the EEG is clean.")
+
+
 def _comparison_handling(report, result):
     """A comparison's trials per recording and how each file was read; notes every file shares said once."""
     reading = getattr(result, "reading", {}) or {}
     trials = getattr(result, "trials", {}) or {}
-    if not reading and not trials:
+    if not reading and not trials and not getattr(result, "cleaning", None):
         return
     report.heading("Data handling")
     report.paragraph("What GIOVA did on its own with each recording: the trials used and left out (and why), "
@@ -378,6 +462,13 @@ def _comparison_handling(report, result):
         report.table(("Recording", "Pipeline", "Trials used", "Left out", "Why"),
                      [(subject, pipeline, used, left, why or "-")
                       for (subject, pipeline), (used, left, why) in trials.items()])
+    cleaning = getattr(result, "cleaning", {}) or {}
+    if cleaning:
+        report.heading("Before and after cleaning", 3)
+        report.paragraph(CHANGE_NOTE, note=True)
+        report.table(("Recording", "Pipeline", "", "What happened"),
+                     [(subject, pipeline, what, said) for (subject, pipeline), rows in cleaning.items()
+                      for what, said in rows])
     if reading:
         report.heading("How the files were read", 3)
         notes = list(reading.values())
@@ -388,6 +479,12 @@ def _comparison_handling(report, result):
             own = [n for n in lines if n not in common]
             if own:
                 report.paragraph("{}: {}".format(subject, " ".join(own)))
+
+
+def _facts(**own):
+    """The properties every report's note has, and those of its own kind."""
+    return {"created": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "type": "result", "tags": ["giova", "eeg"],
+            **own, "giova": VERSION}
 
 
 def pipeline_report(graph, outputs, canvas=None):
@@ -402,6 +499,11 @@ def _pipeline_report(graph, outputs, canvas=None):
     files = sorted({graph.params(n)["path"] for n in graph.sources("load") if graph.params(n)["path"]})
     report.paragraph("{} · {} {} · {}".format(datetime.now().strftime("%d %B %Y, %H:%M"), NAME, VERSION,
                                              ", ".join(files) or "no recording"), note=True)
+    scores = [v for values in outputs.values() for v in values.values() if isinstance(v, Scores)]
+    report.facts = _facts(pipeline=graph.name, recordings=[Path(f).name for f in files])
+    if len(scores) == 1:
+        report.facts.update(accuracy=round(float(scores[0].accuracy), 4),
+                            above_chance=bool(scores[0].better_than_random))
     if graph.description:
         report.paragraph(graph.description)
     _profile(report, graph)
@@ -411,6 +513,11 @@ def _pipeline_report(graph, outputs, canvas=None):
     report.heading("Methods")
     report.paragraph(" ".join(graph.methods()))
     _handling(report, provenance.summary(graph, outputs))
+    cleaned = provenance.before_after(graph, outputs)
+    if cleaned:
+        report.heading("Before and after cleaning", 3)
+        report.paragraph(CHANGE_NOTE, note=True)
+        report.table(("", "What happened"), cleaned)
     report.heading("Results")
     for node_id in graph.order():
         if node_id not in outputs:
@@ -590,15 +697,35 @@ ACROSS_METHODS = ("Leave one recording out: each recording tested with the model
                   "taking them as independent.")
 
 
+#: The same for the two evaluations that know whose a recording is
+PEOPLE_METHODS = ACROSS_METHODS.replace("Leave one recording out: each recording tested with the model trained on all "
+                                        "the other recordings' trials", "Leave one person out: each recording tested "
+                                        "with the model trained on the trials of the other people's recordings")
+LATER_METHODS = ACROSS_METHODS.replace("Leave one recording out: each recording tested with the model trained on all "
+                                       "the other recordings' trials", "Trained on the trials of each person's first "
+                                       "{first} recording(s), tested on each of the same person's later ones")
+METHODS = {"across": ACROSS_METHODS, "people": PEOPLE_METHODS, "later": LATER_METHODS}
+
+
 def _comparison_report(result, graphs, recordings_note=""):
     report = Report("Comparison: " + ", ".join(g.name for g in graphs))
     report.paragraph("{} · {} {} · {} recordings{}".format(
         datetime.now().strftime("%d %B %Y, %H:%M"), NAME, VERSION, len(result.subjects),
         " · " + recordings_note if recordings_note else ""), note=True)
+    report.facts = _facts(pipelines=[row[0] for row in result.summary()], recordings=list(result.subjects),
+                          mean_accuracy=[round(float(row[1]), 4) if np.isfinite(row[1]) else None
+                                         for row in result.summary()])
     if result.evaluation == "across":
         report.paragraph("Each recording was tested with a model trained on all the other recordings (leave one "
                          "recording out): how well what was learned from others carries over to a recording it "
                          "never saw. Each file is one recording: two files of the same person are not kept apart.")
+    elif result.evaluation == "people":
+        report.paragraph("Each recording was tested with a model trained on the recordings of the other people (leave "
+                         "one person out): how well what was learned from others carries over to a new person.")
+    elif result.evaluation == "later":
+        report.paragraph("For each person, the model was trained on the first {} recording(s) and tested on each later "
+                         "one: does what was learned at first still hold afterwards? Nothing was learned from other "
+                         "people. Only the tested recordings are listed.".format(result.trained_on))
     else:
         report.paragraph("Each recording was cross-validated on its own trials.")
     report.heading("Summary")
@@ -615,11 +742,14 @@ def _comparison_report(result, graphs, recordings_note=""):
     paired = result.paired_holm()
     if paired:
         report.heading("Paired comparison")
-        report.paragraph("Each recording's accuracy under one pipeline minus the other; Wilcoxon signed-rank test "
-                         "over recordings (needs at least six). Holm: p adjusted for testing every pair (Holm, "
-                         "1979); the recording, not the trial, is the unit.", note=True)
+        unit = ("person", "people") if result.people else ("recording", "recordings")
+        report.paragraph("Each {}'s accuracy{} under one pipeline minus the other; Wilcoxon signed-rank test "
+                         "over {} (needs at least six). Holm: p adjusted for testing every pair (Holm, "
+                         "1979); the {}, not the trial, is the unit.".format(
+                             unit[0], " (the mean of their recordings)" if result.people else "", unit[1], unit[0]),
+                         note=True)
         shown = lambda v: "{:.3g}".format(v) if np.isfinite(v) else "-"
-        report.table(("A", "B", "Mean A - B", "Wilcoxon p", "p (Holm)", "Recordings"),
+        report.table(("A", "B", "Mean A - B", "Wilcoxon p", "p (Holm)", "People" if result.people else "Recordings"),
                      [(a, b, "{:+.1%}".format(d), shown(p), shown(q), n) for a, b, d, p, q, n in paired])
     report.heading("Per recording")
     names = [result.column_name(c) for c in result.columns]
@@ -634,8 +764,9 @@ def _comparison_report(result, graphs, recordings_note=""):
     for graph in graphs:
         report.heading(graph.name, 3)
         # under Across the Cross-validate block's folds and permutations were not run: say what was
-        instead = ({node: ACROSS_METHODS.format(graph.params(node)["seed"]) for node in score_nodes(graph)}
-                   if result.evaluation == "across" else None)
+        methods = METHODS.get(result.evaluation)
+        instead = methods and {node: methods.format(graph.params(node)["seed"], first=result.trained_on)
+                               for node in score_nodes(graph)}
         report.paragraph(" ".join(m for m in graph.methods(instead) if not m.startswith("Recording ")))
         if graph.source:
             report.paragraph("From {} (doi {}); checked: {}.{} Differs from the paper: {}".format(

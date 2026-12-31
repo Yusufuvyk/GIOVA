@@ -1,7 +1,7 @@
 """Choosing a profile applies it; saving and sharing live in one small menu."""
 import os
 
-from pyqtgraph.Qt import QtCore, QtWidgets
+from pyqtgraph.Qt import QtWidgets
 
 
 class MemorySettings:
@@ -22,7 +22,8 @@ def page_settings(name):
     """Desktop preferences for a page; in-memory under offscreen validation."""
     if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
         return MemorySettings()
-    return QtCore.QSettings("GIOVA", name)
+    from .preferences import own_settings
+    return own_settings(name)
 
 
 def menu_button(tooltip, actions, parent=None):

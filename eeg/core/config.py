@@ -2,7 +2,10 @@
 import sys
 from pathlib import Path
 
-from brainflow.board_shim import BoardIds, BoardShim
+try:
+    from brainflow.board_shim import BoardIds, BoardShim
+except ImportError:          # a file can be analysed without the headset library
+    from .noheadset import BoardIds, BoardShim
 
 from .montages import CYTON_DAISY_1020, generic_names
 

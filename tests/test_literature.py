@@ -265,6 +265,15 @@ class LibraryTests(unittest.TestCase):
                 again.nodes[cv].params["folds"] = 3
                 self.assertTrue(again.changed_from_source())
 
+    def test_happe_says_which_version_it_is(self):
+        # HAPPE 4 cleans by other steps under the same name: a reader has to know which one this is.
+        graph = literature.happe()
+        self.assertTrue(graph.description.startswith("HAPPE 1.0."))
+        self.assertIn("HAPPE 4 is another method", graph.source["adaptations"][0])
+        kinds = [node.type for node in graph.nodes.values()]
+        self.assertIn("wavelet_ica", kinds)
+        self.assertEqual([n.params["find"] for n in graph.nodes.values() if n.type == "ica"], ["MARA"])
+
     def test_profiles_run_and_report_their_source(self):
         from eeg.ui.workbench.report import pipeline_report
         with scratch() as folder:
