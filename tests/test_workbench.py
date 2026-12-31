@@ -20,6 +20,7 @@ from pyqtgraph.Qt import QtCore, QtGui, QtTest, QtWidgets  # noqa: E402
 
 from test_epochs import lateralised  # noqa: E402
 from test_pipeline import save_fif  # noqa: E402
+from test_settings import release  # noqa: E402
 from test_trial_analysis import scratch  # noqa: E402
 from eeg.pipeline import REGISTRY, Graph, templates  # noqa: E402
 from eeg.ui.workbench import WorkbenchPage  # noqa: E402
@@ -729,6 +730,7 @@ class WindowTests(unittest.TestCase):
         from eeg.ui.app import MainWindow
         from eeg.ui.help_content import TAB_TOPICS, TOPICS
         window = MainWindow()
+        self.addCleanup(release, window)
         names = [window.tabs.tabText(i) for i in range(window.tabs.count())]
         self.assertEqual(names, ["Home", "Monitor", "Workbench", "Curator", "Games", "Anitta"])
         self.assertIn(TAB_TOPICS["Workbench"], dict(TOPICS))

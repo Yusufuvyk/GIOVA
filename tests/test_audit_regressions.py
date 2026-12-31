@@ -9,6 +9,7 @@ import numpy as np
 from pyqtgraph.Qt import QtCore, QtWidgets
 from scipy.signal import sosfreqz
 
+from test_settings import release
 from test_trial_analysis import scratch
 from eeg.core import boards, epochs
 from eeg.core.sources import (Recording, FileSource, load_brainflow_csv,
@@ -308,6 +309,7 @@ class UIRegressions(unittest.TestCase):
             QtCore.QThreadPool.globalInstance().waitForDone(5000)
             self.app.processEvents()
             page.close()
+            release(page)
 
     def test_game_failed_start_cleans_up_and_allows_retry(self):
         from test_games import fake_game
@@ -341,6 +343,8 @@ class UIRegressions(unittest.TestCase):
                 game.close()
                 monitor.stop()
                 monitor.close()
+                QtCore.QThreadPool.globalInstance().waitForDone(5000)
+                release(game, monitor)
 
 
 if __name__ == "__main__":

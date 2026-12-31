@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch, Mock
 import numpy as np
 from pyqtgraph.Qt import QtCore, QtWidgets
+from test_settings import release
 from eeg.core.monitoring import QualityLimits, QualityTracker, quality_snapshot, spectra_snapshot
 from eeg.core.sources import Recording, FileSource
 from eeg.ui.playback import Player
@@ -125,7 +126,7 @@ class LiveUi(unittest.TestCase):
         self.page.detail.close()
         self.page.close()
         QtCore.QThreadPool.globalInstance().waitForDone(5000)
-        self.app.processEvents()
+        release(self.page)
 
     def flush(self):
         self.page.board_pool.waitForDone(5000)            # connecting and board commands

@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from pyqtgraph.Qt import QtCore, QtWidgets  # noqa: E402
 
+from test_settings import release  # noqa: E402
 from eeg.pipeline import templates  # noqa: E402
 from eeg.ui import preferences as prefs  # noqa: E402
 
@@ -72,6 +73,8 @@ class WindowTests(unittest.TestCase):
         def close():
             FakeCurator.agrees = True
             window.close()
+            QtCore.QThreadPool.globalInstance().waitForDone(5000)
+            release(window)
         self.addCleanup(close)
         window.show()
         return window

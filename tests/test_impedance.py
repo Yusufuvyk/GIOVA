@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from pyqtgraph.Qt import QtCore, QtWidgets
 
+from test_settings import release
 from eeg.core import hardware as hw
 from eeg.core import impedance as imp
 
@@ -157,6 +158,7 @@ class MonitorFlow(unittest.TestCase):
         from eeg.ui.monitor import MonitorPage
         page = MonitorPage()
         page.panel.mode.setCurrentIndex(1)
+        self.addCleanup(release, page)
         self.addCleanup(page.close)
         page.panel.hardware.only(['O1', 'O2'])
         page.panel.hardware.no_bias()

@@ -5,6 +5,7 @@ import unittest
 
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
+from test_settings import release
 from eeg.ui.widgets import WheelGuard, install_wheel_guard
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -100,6 +101,7 @@ class WheelGuardTests(unittest.TestCase):
         app.removeEventFilter(app._wheel_guard)
         try:
             window = MainWindow()
+            self.addCleanup(release, window)
             for name in ("Monitor", "Workbench", "Games"):
                 window.page(name)            # built when first opened: open them all to check them all
             window.open_settings()

@@ -393,7 +393,8 @@ class RawData(PageCase):
         self.assertFalse(target.exists())                         # a preview writes nothing at all
         self.assertEqual(importer.table.rowCount(), 3)
         importer.import_button.click()
-        wait(lambda: self.page.library.root == target)
+        # the library is opened by its full path, and TEMP can be a short one (C:\Users\RUNNER~1 on GitHub)
+        wait(lambda: self.page.library.root == target.resolve())
         self.assertEqual(fingerprint(raw), before)
         self.assertEqual([s.code for s in self.page.library.subjects], ["01", "02"])
         self.assertEqual(self.page.current_part(), "library")

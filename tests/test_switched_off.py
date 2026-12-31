@@ -15,6 +15,7 @@ import numpy as np  # noqa: E402
 from pyqtgraph.Qt import QtCore, QtWidgets  # noqa: E402
 
 from test_epochs import app  # noqa: E402
+from test_settings import release  # noqa: E402
 from test_trial_analysis import scratch  # noqa: E402
 from eeg.core import boards  # noqa: E402
 from eeg.core.monitoring import flat_channels  # noqa: E402
@@ -178,6 +179,7 @@ class MonitorTests(unittest.TestCase):
                 page.stop()
                 page.close()
                 QtCore.QThreadPool.globalInstance().waitForDone(3000)
+                release(page)
 
     def test_switched_off_channels_are_not_drawn(self):
         app()
@@ -222,6 +224,7 @@ class MonitorTests(unittest.TestCase):
                 page.stop()
                 page.close()
                 QtCore.QThreadPool.globalInstance().waitForDone(3000)
+                release(page)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import unittest
 
 from pyqtgraph.Qt import QtCore, QtWidgets
 
+from test_settings import release
 from eeg.ui import theme
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -127,6 +128,7 @@ class ThemeTests(unittest.TestCase):
     def test_main_window_has_brand_and_primary_buttons(self):
         from eeg.ui.app import MainWindow
         window = MainWindow()
+        self.addCleanup(release, window)
         self.assertFalse(window.brand.pixmap().isNull())          # the mark at the top of the rail
         self.assertTrue(window.monitor.panel.start_button.property("primary"))
         self.assertTrue(window.monitor.panel.hardware.apply_button.property("primary"))
@@ -141,6 +143,7 @@ class ThemeTests(unittest.TestCase):
         for key in keys:
             store.remove(key)
         window = MainWindow()
+        self.addCleanup(release, window)
         try:
             window.resize(1600, 900)
             window.show()

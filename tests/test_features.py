@@ -1,4 +1,5 @@
 """Numerical contracts, lifecycle regressions, and linked feature interactions."""
+from test_settings import release
 from test_trial_analysis import scratch
 import os
 from pathlib import Path
@@ -252,6 +253,13 @@ class FeatureUiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
+    @staticmethod
+    def let_go(page):
+        page.stop()
+        page.close()
+        QtCore.QThreadPool.globalInstance().waitForDone(5000)
+        release(page)
+
     def test_profile_dialog_and_linked_trial_mean_mode(self):
         from eeg.ui.feature_view import FeatureView, ProfileDialog
         fs = 125
@@ -290,6 +298,7 @@ class FeatureUiTests(unittest.TestCase):
     def test_monitor_trace_throttling_and_paused_redraw(self):
         from eeg.ui.monitor import MonitorPage
         page = MonitorPage()
+        self.addCleanup(self.let_go, page)
         page.show()
         self.app.processEvents()
         page._ingest(np.tile(np.sin(np.arange(1250)), (16, 1)))
@@ -307,7 +316,6 @@ class FeatureUiTests(unittest.TestCase):
             for _ in range(10):
                 page._render()
             self.assertEqual(draw.call_count, 20)
-        page.close()
 
     def test_trace_labels_show_individual_scales(self):
         from eeg.ui.plots import TimeSeriesView
@@ -371,6 +379,7 @@ class FeatureUiTests(unittest.TestCase):
     def test_monitor_independent_buffer_pause_seek_filters_and_source(self):
         from eeg.ui.monitor import MonitorPage
         page = MonitorPage()
+        self.addCleanup(self.let_go, page)
         page.show()
         page.open_features()
         self.app.processEvents()
@@ -403,8 +412,6 @@ class FeatureUiTests(unittest.TestCase):
         page.player.pause()
         page._toggle_play()
         self.assertEqual(page.sample_position, 0)
-        page.stop()
-        page.close()
 
 
 if __name__ == "__main__":

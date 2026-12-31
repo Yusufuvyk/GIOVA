@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 from pyqtgraph.Qt import QtCore, QtWidgets
 
+from test_settings import release
 from eeg.ui import monitor as mon
 from eeg.ui.preferences import set_setting, user_settings
 
@@ -15,13 +16,25 @@ app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 class DisplayRateTests(unittest.TestCase):
     def setUp(self):
         user_settings().remove('monitor/display_fps')
-        self.page = mon.MonitorPage()
+        self.page = self.monitor()
         self.page._frame_ms = mon.SMOOTH_FRAME_MS
         self.page.timer.start(mon.SMOOTH_FRAME_MS)
 
     def tearDown(self):
-        self.page.timer.stop()
         user_settings().remove('monitor/display_fps')
+
+    def monitor(self):
+        """A Monitor page that is deleted after the test, so that they do not pile up through the run."""
+        page = mon.MonitorPage()
+        self.addCleanup(self.let_go, page)
+        return page
+
+    @staticmethod
+    def let_go(page):
+        page.stop()
+        page.close()
+        QtCore.QThreadPool.globalInstance().waitForDone(5000)
+        release(page)
 
     def test_precise_timer(self):
         self.assertEqual(self.page.timer.timerType(), QtCore.Qt.TimerType.PreciseTimer)
@@ -52,7 +65,8 @@ class DisplayRateTests(unittest.TestCase):
         self.assertEqual(self.page._target_frame_ms(), mon.SMOOTH_FRAME_MS)
         set_setting('monitor/display_fps', 20)                  # an older stored choice
         self.assertEqual(self.page._target_frame_ms(), mon.SMOOTH_FRAME_MS)
-        self.settings = self.page.settings_page()
+        settings = self.page.settings_page()
+        self.addCleanup(release, settings)
         self.assertEqual([self.page.display_rate.itemData(i) for i in range(self.page.display_rate.count())],
                          [30, 60])
 
@@ -87,13 +101,14 @@ class DisplayRateTests(unittest.TestCase):
         from eeg.ui import plots
         user_settings().remove('monitor/trace_width')
         try:
-            page = mon.MonitorPage()
+            page = self.monitor()
             self.assertEqual(plots.TRACE_WIDTH, 1)
             data = np.random.default_rng(0).normal(0, 10, (4, 500))
             page.time_view.draw(data, [0, 1, 2, 3], 20.0, 125.0, ["a", "b", "c", "d"])
             widths = lambda: {c.opts['pen'].widthF() for c in page.time_view._channel_curves.values()}
             self.assertEqual(widths(), {1.0})
-            self.settings = page.settings_page()
+            settings = page.settings_page()
+            self.addCleanup(release, settings)
             page.trace_width.setCurrentIndex(page.trace_width.findData(2))
             self.assertEqual(widths(), {2.0})
             self.assertEqual(plots.channel_pen(0).widthF(), 2.0)
@@ -111,7 +126,7 @@ class DisplayRateTests(unittest.TestCase):
         data = np.array([np.sin(2 * np.pi * (8 + i) * t) for i in range(4)])
         buffers = []
         for frame_ms in (mon.FRAME_MS, mon.SMOOTH_FRAME_MS, mon.FAST_FRAME_MS):
-            page = mon.MonitorPage()
+            page = self.monitor()
             page.source = FileSource(Recording(data, 125, ["a", "b", "c", "d"]))
             page.fs, page.n_channels = 125.0, 4
             page.panel.set_channels(["a", "b", "c", "d"])

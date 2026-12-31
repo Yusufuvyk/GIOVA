@@ -16,6 +16,7 @@ import numpy as np  # noqa: E402
 from pyqtgraph.Qt import QtCore, QtWidgets  # noqa: E402
 
 from test_epochs import app  # noqa: E402
+from test_settings import release  # noqa: E402
 from test_trial_analysis import scratch  # noqa: E402
 from eeg.core import boards, hardware as hw  # noqa: E402
 from eeg.core.sources import (FileSource, LiveSource, Recording, load_brainflow_csv,  # noqa: E402
@@ -112,6 +113,7 @@ class MonitorMotionTests(unittest.TestCase):
         self.page.stop()
         self.page.close()
         QtCore.QThreadPool.globalInstance().waitForDone(3000)
+        release(self.page)
 
     def play(self, recording, seconds):
         from eeg.ui.playback import Player
@@ -227,6 +229,7 @@ class UnicornSoftwareChannelTests(unittest.TestCase):
             page.stop()
             page.close()
             QtCore.QThreadPool.globalInstance().waitForDone(3000)
+            release(page)
 
 
 if __name__ == "__main__":

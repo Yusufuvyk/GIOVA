@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 import numpy as np  # noqa: E402
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets  # noqa: E402
 
+from test_settings import release  # noqa: E402
 from eeg.ui.detach import DetachableTabs, ResizableSide  # noqa: E402
 from eeg.ui.profile_box import MemorySettings  # noqa: E402
 
@@ -253,7 +254,7 @@ class MonitorDetachTests(unittest.TestCase):
         self.page.detail.close()
         self.page.close()
         QtCore.QThreadPool.globalInstance().waitForDone(5000)
-        app.processEvents()
+        release(self.page)
 
     def test_popped_out_spectrum_keeps_computing_when_page_is_hidden(self):
         from unittest.mock import patch

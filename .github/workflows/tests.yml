@@ -32,6 +32,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
+      # a crash inside Qt then names the test and the line it happened in, not only "Segmentation fault"
+      PYTHONFAULTHANDLER: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6

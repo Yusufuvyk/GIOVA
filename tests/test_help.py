@@ -7,6 +7,7 @@ import unittest
 
 from pyqtgraph.Qt import QtWidgets
 
+from test_settings import release
 from eeg.core import channel_profiles as cp
 from eeg.core import impedance as imp
 from eeg.core.config import BANDS
@@ -162,6 +163,7 @@ class ParameterTopicTests(unittest.TestCase):
         self.assertEqual(page.panel.window_seconds.value(), 5)
         self.assertEqual(page._spectral_samples(), 5 * 125)
         page.close()
+        release(page)
         self.assertIn("(default 5 s)", text("Monitor: how it computes"))
         self.assertIn("window 5 s", self.words)
         t = np.arange(5 * 125) / 125

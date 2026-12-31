@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from pyqtgraph.Qt import QtWidgets  # noqa: E402
 
+from test_settings import release  # noqa: E402
 from eeg.ui import preferences as prefs  # noqa: E402
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -40,6 +41,7 @@ class HomeTests(unittest.TestCase):
     def window(self):
         from eeg.ui.app import MainWindow
         window = MainWindow()
+        self.addCleanup(release, window)
         self.addCleanup(window.close)
         return window
 

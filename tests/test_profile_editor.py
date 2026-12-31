@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from pyqtgraph.Qt import QtWidgets
 
+from test_settings import release
 from eeg.core import channel_profiles as cp
 from eeg.ui.preferences import user_settings
 
@@ -30,6 +31,8 @@ class ProfileEditorTests(unittest.TestCase):
     def tearDown(self):
         self._patch.stop()
         user_settings().remove('channel_profiles')
+        self.page.close()
+        release(self.page)
 
     def open(self):
         self.page.edit_profiles()

@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 from pyqtgraph.Qt import QtCore, QtWidgets
 
+from test_settings import release
 from eeg.core.monitoring import spectra_snapshot
 from eeg.core.sources import FileSource, Recording
 from eeg.ui.playback import Player
@@ -46,6 +47,7 @@ class SpectralWindowTests(unittest.TestCase):
         self.page.stop()
         self.page.close()
         QtCore.QThreadPool.globalInstance().waitForDone(3000)
+        release(self.page)
 
     def start(self, window):
         self.page.panel.window_seconds.setValue(window)
@@ -55,7 +57,9 @@ class SpectralWindowTests(unittest.TestCase):
 
     def test_fft_resolution_follows_the_window(self):
         for window in (6, 3):
-            self.setUp() if window == 3 else None
+            if window == 3:                                # a page of its own for the second window
+                self.tearDown()
+                self.setUp()
             self.start(window)
             snapshot = snapshot_after(self.page, window + 2)
             self.assertIsNotNone(snapshot, window)
@@ -90,7 +94,8 @@ class SpectralWindowTests(unittest.TestCase):
             store.remove(key)
         try:
             page = self.page
-            self.settings = page.settings_page()                  # builds (and keeps) the controls
+            settings = page.settings_page()                       # builds (and keeps) the controls
+            self.addCleanup(release, settings)
             self.assertEqual(page.spectrum_seconds.text(), "Same as display window")
             self.start(10)
             first = snapshot_after(page, 11)

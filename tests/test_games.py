@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
 
+from test_settings import release  # noqa: E402
 from test_trial_analysis import scratch  # noqa: E402
 from eeg.core.game_bridge import BridgeServer, SignalTap, window_reason  # noqa: E402
 from eeg.games import manifest as mf  # noqa: E402
@@ -180,6 +181,9 @@ class GamesPageTests(unittest.TestCase):
         self.page.close()
         self.monitor.stop()
         self.monitor.close()
+        from pyqtgraph.Qt import QtCore
+        QtCore.QThreadPool.globalInstance().waitForDone(5000)
+        release(self.page, self.monitor)
 
     def test_start_starts_monitor_and_runs_the_game_process(self):
         with scratch() as root:
