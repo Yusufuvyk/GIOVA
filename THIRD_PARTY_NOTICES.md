@@ -42,16 +42,16 @@ the same version.
 | pyparsing | 3.3.2 | MIT | https://github.com/pyparsing/pyparsing/ |
 | pyqtgraph | 0.14.0 | MIT | https://github.com/pyqtgraph/pyqtgraph |
 | pyriemann | 0.12 | BSD (3-clause) | https://github.com/pyRiemann/pyRiemann |
-| PySide6 | 6.8.1.1 | LGPL | https://pyside.org |
-| PySide6_Addons | 6.8.1.1 | LGPL | https://pyside.org |
-| PySide6_Essentials | 6.8.1.1 | LGPL | https://pyside.org |
+| PySide6 | 6.9.3 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | https://pyside.org |
+| PySide6_Addons | 6.9.3 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | https://pyside.org |
+| PySide6_Essentials | 6.9.3 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | https://pyside.org |
 | python-dateutil | 2.9.0.post0 | Dual License | https://github.com/dateutil/dateutil |
 | PyWavelets | 1.8.0 | MIT License | https://github.com/PyWavelets/pywt |
 | requests | 2.34.2 | Apache-2.0 | https://github.com/psf/requests |
 | scikit-learn | 1.9.1 | BSD-3-Clause | https://scikit-learn.org |
 | scipy | 1.18.1 | BSD License | https://scipy.org/ |
 | setuptools | 84.0.0 | MIT | https://github.com/pypa/setuptools |
-| shiboken6 | 6.8.1.1 | LGPL | https://pyside.org |
+| shiboken6 | 6.9.3 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only | https://pyside.org |
 | six | 1.17.0 | MIT | https://github.com/benjaminp/six |
 | threadpoolctl | 3.7.0 | BSD-3-Clause | https://github.com/joblib/threadpoolctl |
 | tqdm | 4.70.0 | MPL-2.0 AND MIT | https://tqdm.github.io |

@@ -9,12 +9,14 @@ pygame
 
 # --- the window (eeg/ui) ---
 pyqtgraph
-# PySide6 is PINNED to 6.8.x on purpose. Qt 6.9+ wheels link against an
-# external icuuc.dll that they do not ship; on this machine that resolves to
-# Anaconda's ICU 73, whose symbols do not match, and every Qt import dies with
-# "DLL load failed ... procedure not found". Qt 6.8 does not link external ICU.
-# Do not bump this without testing `from PySide6 import QtCore` first.
-PySide6==6.8.1.1
+# PySide6 is PINNED on purpose. 6.8 (6.8.1.1 and 6.8.3) writes into freed memory
+# whenever a pyqtgraph plot is deleted: silent on Windows, and most likely what
+# crashed the tests on Linux. 6.9.3 does not. 6.10.1 breaks the window that reads
+# MATLAB files (setRowVisible in eeg/ui/matdialog.py).
+# Before another version: run the tests, and try `from PySide6 import QtCore` with
+# Anaconda first on PATH. Some Qt 6.9+ wheels were seen to need an icuuc.dll that
+# they do not ship, and found Anaconda's, which does not match; 6.9.3 needs none.
+PySide6==6.9.3
 
 # --- Workbench classifiers (v3) ---
 # scikit-learn: SVM, random forest, logistic regression, kNN, feature selection,
